@@ -10,9 +10,10 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 | --- | --- |
 | `list_applications` | Find downloaded applications by reference, address, description or status, filtered by starred or archive state. |
 | `get_application` | Full details for one application, including every document with a URL, and the authority id. |
+| `list_documents` | Read an application's document table from the portal without downloading any files. |
 | `get_comments` | Neighbour comments, with each comment's stance. Says when consultee responses exist as documents. |
 | `get_consultees` | Statutory consultee responses filed as documents, grouped by consultee, with a URL for each. |
-| `search_documents` | Search one application's documents by content and get matching documents with a snippet, the character offset of the match and a URL. Also matches drawing numbers. |
+| `search_documents` | Search one application's documents by content and get matching documents with a snippet, the character offset of the match and a URL. Also matches drawing numbers, filenames and descriptions. |
 | `read_document` | Read a document's extracted text in windows, or open it at the first occurrence of a query. |
 | `render_page` | Return one page of a PDF as an image, so a drawing can be shown rather than described. |
 | `index_documents` | Extract every document's text in the background, so a later search is instant. |
@@ -21,11 +22,19 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 | `download_application` | Queue an application for download from its council portal. |
 | `get_queue` | Check download progress and errors. |
 
+## Listing before downloading
+
+`list_documents` reads the portal's document table and nothing else: filename, document type, date published and description for every document, plus the application's address, proposal and status. It downloads no files, so a 300-document pack is inspected in seconds and skipped if it holds nothing you need. The drawing number is usually in the description, which is often enough to choose between applications before any of them is downloaded.
+
+The first call starts a background portal read and returns `queued`; call it again, or check `get_queue`, and it returns the stored list. A failed read comes back as `failed` with the portal's error rather than starting again, so a polling model cannot loop on it; pass `refresh: true` to retry. A completed download replaces the list, so `get_application` is then the better source.
+
 ## Document links and rendering
 
 Every document comes back with an absolute `url` that serves the PDF, and appending `#page=N` opens it at that page. Links are built against the origin the MCP client used, so they work whether the server is reached on loopback, a Docker port or a domain. Behind a reverse proxy that sets `X-Forwarded-Host` and `X-Forwarded-Proto`, those are used; set `PLANBROWSER_PUBLIC_URL` to override the origin.
 
 `render_page` renders any PDF page, not only ones a plan sits on: get exact filenames from `get_application`, where drawing sheets are usually named by their drawing number. An application's cached insight, when one exists, also names the document and page holding a plan, elevation or render, but nothing generates an insight on demand, so treat it as an optional shortcut rather than the way in.
+
+It returns a PNG at 800px wide by default, because a dense drawing at 1400px or more runs past a megabyte once base64-encoded, which is more than many clients accept in one result. Pass `crop` as fractions of the page, such as `{x: 0.55, y: 0.75, width: 0.45, height: 0.25}` for a title block: the region is rendered at the requested width, so a crop is readable without being large. The page render is capped at 4000px, so a crop narrower than a fifth of the page needs a width below the 800 default; asking for more is refused rather than silently returned smaller.
 
 ## Searching PlanIt
 
@@ -92,6 +101,8 @@ Results are JSON in a single text block, except `render_page`, which returns an 
 ```
 
 A hit found by drawing number also carries `drawingNumber` (for example `"23006/002 Rev B"`), and `snippet.match` is the number as it appears in the document.
+
+A hit whose term appears in the document's filename or description rather than its text carries `matchedIn` (`filename` or `description`), and its snippet and offset refer to that field. This is how a scanned sheet, or one that never names the site it serves, is still found by the words the council filed it under. Content hits rank above these title hits.
 
 `read_document` returns `{ filename, text, total, offset, limit, nextOffset?, match?, textAvailable }`. With `query`, `match` is `{ offset, length }` and the window starts shortly before it, or `null` when the document does not contain the query.
 

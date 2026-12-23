@@ -175,6 +175,109 @@ describe('searchApplicationDocuments', () => {
     expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'first'))!.hits).toEqual([]);
   });
 
+  it('finds a document by its description when the sheet has no text', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '13 Jan 2014 - Drawings - 2014-042 - HIGHWAY IMPROVEMENTS.pdf',
+        datePublished: '13 Jan 2014',
+        documentType: 'Drawings',
+        description: '2014-042 - HIGHWAY IMPROVEMENTS TO WINDSOR ROAD',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    // No file on disk: a scanned sheet extracts no text at all.
+
+    const { hits, extraction } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'Windsor Road'))!;
+    expect(extraction).toEqual({ documents: 1, withText: 0, withoutText: 1 });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.matchedIn).toBe('description');
+    // The snippet quotes the description as the council filed it.
+    expect(hits[0]!.snippet.match).toBe('WINDSOR ROAD');
+  });
+
+  it('finds a document by its filename when the description does not name the term', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '02 Feb 2026 - Drawings - CYCLEWAY PROPOSALS - REVISION C.pdf',
+        datePublished: '02 Feb 2026',
+        documentType: 'Drawings',
+        description: 'GENERAL ARRANGEMENTS',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', '02 Feb 2026 - Drawings - CYCLEWAY PROPOSALS - REVISION C.pdf', minimalPdf('Key plan'));
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'cycleway'))!;
+    expect(hits.map((h) => [h.filename, h.matchedIn])).toEqual([
+      ['02 Feb 2026 - Drawings - CYCLEWAY PROPOSALS - REVISION C.pdf', 'filename'],
+    ]);
+  });
+
+  it('ranks a document that contains the term above one that only names it', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: 'A - Drawings - WINDSOR ROAD CYCLEWAY.pdf',
+        datePublished: '01 Feb 2026',
+        documentType: 'Drawings',
+        description: 'WINDSOR ROAD CYCLEWAY',
+      },
+      {
+        localFilename: 'B - Report.pdf',
+        datePublished: '01 Feb 2026',
+        documentType: 'Reports',
+        description: 'Cover letter',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', 'A - Drawings - WINDSOR ROAD CYCLEWAY.pdf', minimalPdf('Legend only'));
+    writeDoc('24/00123/FUL', 'B - Report.pdf', minimalPdf('Works on Windsor Road start in May'));
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'Windsor Road'))!;
+    expect(hits.map((h) => h.filename)).toEqual(['B - Report.pdf', 'A - Drawings - WINDSOR ROAD CYCLEWAY.pdf']);
+    expect(hits[0]!.matchedIn).toBeUndefined();
+    expect(hits[1]!.matchedIn).toBe('description');
+  });
+
+  it('does not match the date or type that a generated filename is built from', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '13 Jan 2026 - Drawings - SITE PLAN.pdf',
+        datePublished: '13 Jan 2026',
+        documentType: 'Drawings',
+        description: 'SITE PLAN',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', '13 Jan 2026 - Drawings - SITE PLAN.pdf', minimalPdf('Legend and key'));
+
+    // The date and the document type prefix every filename filed that day or
+    // under that type, so matching them would return the whole pack.
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', '2026'))!.hits).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'drawings'))!.hits).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'site plan'))!.hits).toHaveLength(1);
+  });
+
+  it('reports where a title match sits in the field it matched', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '01 Jan 2026 - Drawings - PRELIMINARY SITE PLAN.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Drawings',
+        description: 'PRELIMINARY SITE PLAN',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'plan'))!;
+    expect(hits[0]!.matchedIn).toBe('description');
+    expect(hits[0]!.offset).toBe('PRELIMINARY SITE '.length);
+  });
+
   it('does not return a stale cache entry for a document that has gone', async () => {
     const app = meta('24/00123/FUL');
     app.documents = [

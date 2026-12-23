@@ -3,7 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import { searchPlanIt } from './planit.js';
 import { geocodePostcode } from './geocode.js';
-import { getApplications, getApplication } from './storage.js';
+import { getApplications, getApplication, readInventory } from './storage.js';
 import { downloadQueue } from './queue.js';
 import { resolveAuthority, DEFAULT_AUTHORITY_ID } from './authorities.js';
 import { setFlags, readActivity, setDocFlags } from './userData.js';
@@ -92,12 +92,12 @@ export function createApp(): express.Express {
 
   app.post('/api/download', (req, res) => {
     try {
-      const { reference, authority } = req.body;
+      const { reference, authority, listOnly } = req.body;
       if (!reference) {
         return res.status(400).json({ error: 'Reference is required' });
       }
       const resolved = resolveAuthority(authority);
-      const item = downloadQueue.enqueue(reference, resolved.id);
+      const item = downloadQueue.enqueue(reference, resolved.id, { listOnly: listOnly === true });
       res.json({ success: true, item, authority: resolved });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -332,6 +332,47 @@ export function createApp(): express.Express {
 
   // Search a single application's documents by content
   app.use(documentSearchRouter);
+
+  // A list-only read of an application's document table, taken from the portal
+  // without downloading any files. Also reports a read that is running or that
+  // failed, so a caller can wait rather than starting the same read again. The
+  // authority is resolved here, which is what lets the queue item be matched
+  // exactly: the same reference exists in several authorities.
+  app.get('/api/applications/:ref/documents/list', (req, res) => {
+    const rawAuthority = typeof req.query.authority === 'string' ? req.query.authority : undefined;
+    let authorityId: string | undefined;
+    if (rawAuthority) {
+      try {
+        authorityId = resolveAuthority(rawAuthority).id;
+      } catch {
+        // Unknown authority: fall back to searching all authorities
+      }
+    }
+
+    const inventory = readInventory(req.params.ref, authorityId);
+    if (inventory) {
+      res.json({ status: 'ready', inventory });
+      return;
+    }
+
+    const item = downloadQueue
+      .getQueue()
+      .find(
+        (queued) =>
+          queued.listOnly === true &&
+          queued.reference === req.params.ref &&
+          (!authorityId || queued.authorityId === authorityId),
+      );
+    if (item?.status === 'failed') {
+      res.json({ status: 'failed', error: item.error ?? 'The portal read failed.' });
+      return;
+    }
+    if (item && (item.status === 'pending' || item.status === 'in_progress')) {
+      res.json({ status: 'queued', item });
+      return;
+    }
+    res.json({ status: 'none' });
+  });
 
   // Automatically-derived summary + most relevant images/plans/renders
   app.use(insightsRouter);

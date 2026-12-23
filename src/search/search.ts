@@ -132,6 +132,15 @@ function countOccurrences(haystack: string, needle: string, from: number): numbe
   return count;
 }
 
+// A stored filename is "<date> - <type> - <description>.<ext>", so matching the
+// whole thing makes the date and the type match every document filed that day or
+// under that type. Only the description part names this document.
+function filenameTitle(filename: string): string {
+  const stem = filename.replace(/\.[a-z0-9]{1,8}$/i, '');
+  const parts = stem.split(' - ');
+  return parts.length >= 3 ? parts.slice(2).join(' - ') : stem;
+}
+
 // Searches a single application's documents by content. Results are ranked by
 // how often the query appears, and each hit carries the character offset of its
 // snippet so a reader can continue there. A document that does not contain the
@@ -153,37 +162,36 @@ export async function searchApplicationDocuments(
   }
 
   const needle = q.toLowerCase();
-  const ranked: { hit: DocumentSearchHit; matches: number }[] = [];
+  const ranked: { hit: DocumentSearchHit; matches: number; inText: boolean }[] = [];
 
   // Only documents the application still lists, so a cache entry left behind by
   // a replaced or removed file cannot produce a hit that 404s when followed.
   for (const doc of meta.documents ?? []) {
     const filename = doc.localFilename;
     const text = cache.documents[filename]?.text;
-    if (!text) {
-      continue;
-    }
     const details = {
       filename,
       documentType: doc.documentType,
       description: doc.description,
       datePublished: doc.datePublished,
     };
-    const haystack = text.toLowerCase();
+    const haystack = (text ?? '').toLowerCase();
     const index = haystack.indexOf(needle);
-    if (index >= 0) {
+    if (index >= 0 && text) {
       const matches = countOccurrences(haystack, needle, index);
       ranked.push({
         matches,
+        inText: true,
         hit: { ...details, snippet: snippetAt(text, index, q.length), offset: index, matches },
       });
       continue;
     }
 
-    const drawing = matchDrawingNumber(text, q);
-    if (drawing) {
+    const drawing = text ? matchDrawingNumber(text, q) : null;
+    if (drawing && text) {
       ranked.push({
         matches: 1,
+        inText: true,
         hit: {
           ...details,
           snippet: snippetAt(text, drawing.offset, drawing.raw.length),
@@ -192,9 +200,41 @@ export async function searchApplicationDocuments(
           drawingNumber: drawing.raw,
         },
       });
+      continue;
+    }
+
+    // A drawing sheet often does not name the site it serves, and a scanned
+    // sheet has no text at all, but the portal's description and the filename
+    // built from it carry the drawing number and title. Match those too, so a
+    // sheet is findable by the words the council filed it under.
+    const fields: Array<[NonNullable<DocumentSearchHit['matchedIn']>, string]> = [
+      ['description', doc.description],
+      ['filename', filenameTitle(filename)],
+    ];
+    for (const [field, value] of fields) {
+      const at = value.toLowerCase().indexOf(needle);
+      if (at >= 0) {
+        ranked.push({
+          matches: 1,
+          inText: false,
+          hit: {
+            ...details,
+            snippet: snippetAt(value, at, q.length),
+            offset: at,
+            matches: 1,
+            matchedIn: field,
+          },
+        });
+        break;
+      }
     }
   }
 
-  ranked.sort((a, b) => b.matches - a.matches || a.hit.filename.localeCompare(b.hit.filename));
+  // A title match is weaker evidence than the words being in the document, so
+  // content hits come first however many times each matched.
+  ranked.sort(
+    (a, b) =>
+      Number(b.inText) - Number(a.inText) || b.matches - a.matches || a.hit.filename.localeCompare(b.hit.filename),
+  );
   return { hits: ranked.map((r) => r.hit), extraction };
 }

@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
   ApplicationInsights,
+  ApplicationInventory,
   ApplicationMeta,
   Comment,
   DocumentMeta,
@@ -294,6 +295,7 @@ async function searchDocuments(ctx: ToolContext, args: z.infer<typeof searchDocu
       offset: hit.offset,
       snippet: hit.snippet,
       ...(hit.drawingNumber ? { drawingNumber: hit.drawingNumber } : {}),
+      ...(hit.matchedIn ? { matchedIn: hit.matchedIn } : {}),
       url: documentUrl(ctx, authorityId, app.reference, hit.filename),
     })),
     ...(extraction ? { extraction } : {}),
@@ -302,7 +304,7 @@ async function searchDocuments(ctx: ToolContext, args: z.infer<typeof searchDocu
           hint:
             extraction && extraction.withText === 0
               ? 'No document in this application has extractable text: scanned PDFs and legacy .doc files have none. Use render_page to see a scanned page.'
-              : 'No document contains this text. Try a shorter or different term, or a drawing number such as "23006/002".',
+              : 'No document text, filename or description contains this term. Try a shorter or different term, or a drawing number such as "23006/002".',
         }
       : {}),
   };
@@ -355,7 +357,26 @@ const renderPageSchema = z.object({
   filename: z.string().describe('PDF filename exactly as returned by get_application.'),
   page: z.number().int().min(1).default(1).describe('1-based page number.'),
   authority: z.string().optional().describe('Authority id or name.'),
-  width: z.number().int().min(400).max(2400).default(1400).describe('Image width in pixels.'),
+  width: z
+    .number()
+    .int()
+    .min(400)
+    .max(2400)
+    .default(800)
+    .describe(
+      'Image width in pixels. A dense drawing at 1400 or more can exceed a client result limit once base64-encoded; raise it only for a crop.',
+    ),
+  crop: z
+    .object({
+      x: z.number().min(0).max(1),
+      y: z.number().min(0).max(1),
+      width: z.number().min(0.01).max(1),
+      height: z.number().min(0.01).max(1),
+    })
+    .optional()
+    .describe(
+      'Region of the page to return, as fractions from the top left, such as {x: 0.55, y: 0.75, width: 0.45, height: 0.25} for a title block. The region is rendered at the requested width, so a crop can be both small and readable; the page render is capped, so a crop narrower than a fifth of the page needs a width below 800.',
+    ),
 });
 
 // Returns the page as an image, so a drawing inside a large appendix can be
@@ -369,6 +390,7 @@ async function renderPage(ctx: ToolContext, args: z.infer<typeof renderPageSchem
       `/documents/${encodeURIComponent(args.filename)}/page/${args.page}`,
       {
         width: String(args.width),
+        ...(args.crop ? { crop: `${args.crop.x},${args.crop.y},${args.crop.width},${args.crop.height}` } : {}),
       },
     ),
   );
@@ -525,6 +547,90 @@ async function searchPlanit(ctx: ToolContext, args: z.infer<typeof searchPlanitS
   };
 }
 
+const listDocumentsSchema = z.object({
+  reference: z.string().describe('Application reference to list.'),
+  authority: z.string().optional().describe('Authority id or PlanIt area name.'),
+  refresh: z.boolean().default(false).describe('Read the portal again even when a list is already stored.'),
+});
+
+interface InventoryResponse {
+  status: 'ready' | 'queued' | 'failed' | 'none';
+  inventory?: ApplicationInventory;
+  item?: QueueItem;
+  error?: string;
+}
+
+// The document table is all an agent needs to judge a pack: the drawing number
+// lives in the description, so a list answers "is this the application I want?"
+// without fetching a single file.
+function inventoryResult(inventory: ApplicationInventory) {
+  return {
+    status: 'ready',
+    reference: inventory.reference,
+    authority: inventory.authorityId,
+    address: inventory.address,
+    description: inventory.description,
+    planningStatus: inventory.status,
+    dates: inventory.dates,
+    portalUrl: inventory.portalUrl,
+    listedAt: inventory.listedAt,
+    documentCount: inventory.documents.length,
+    documents: inventory.documents.map((doc) => ({
+      filename: doc.localFilename,
+      documentType: doc.documentType,
+      description: doc.description,
+      datePublished: doc.datePublished,
+    })),
+  };
+}
+
+function queuedResult(item: QueueItem) {
+  return {
+    status: 'queued',
+    item: {
+      id: item.id,
+      reference: item.reference,
+      authority: item.authorityId,
+      status: item.status,
+      progress: item.progress,
+    },
+    note: 'Reading the portal document table takes well under a minute and downloads nothing. Call list_documents again once the read finishes.',
+  };
+}
+
+async function listDocuments(ctx: ToolContext, args: z.infer<typeof listDocumentsSchema>) {
+  if (!args.refresh) {
+    const data = await ctx.client.get<InventoryResponse>(
+      applicationPath(args.reference, args.authority, '/documents/list'),
+    );
+    if (data.status === 'ready' && data.inventory) {
+      return inventoryResult(data.inventory);
+    }
+
+    // Re-enqueueing would reset an item that already failed or is running, so
+    // report that state instead: a polling model must not start a fresh portal
+    // read on every call, and a failed read must not disappear behind "queued".
+    if (data.status === 'failed') {
+      return {
+        status: 'failed',
+        reference: args.reference,
+        error: data.error ?? 'The portal read failed.',
+        hint: 'Call again with refresh: true to read the portal once more.',
+      };
+    }
+    if (data.status === 'queued' && data.item) {
+      return queuedResult(data.item);
+    }
+  }
+
+  const queued = await ctx.client.post<{ item: QueueItem; authority: { id: string; name: string } }>('/api/download', {
+    reference: args.reference,
+    authority: args.authority,
+    listOnly: true,
+  });
+  return { ...queuedResult(queued.item), authority: queued.authority };
+}
+
 const downloadApplicationSchema = z.object({
   reference: z.string().describe('Application reference to download.'),
   authority: z.string().optional().describe('Authority id or PlanIt area name. Defaults to Cambridge.'),
@@ -556,6 +662,7 @@ async function getQueue(ctx: ToolContext, args: z.infer<typeof getQueueSchema>) 
       reference: item.reference,
       authority: item.authorityId,
       status: item.status,
+      listOnly: item.listOnly,
       progress: item.progress,
       error: item.error,
       enqueuedAt: item.enqueuedAt,
@@ -588,7 +695,7 @@ export function registerTools(
     {
       title: 'Get application',
       description:
-        'Get one downloaded application in full: address, proposal, status, key dates, further information, location and every document with its type, date and a URL. Call this before reading documents or comments so you have exact filenames and the authority id. A document URL opens the PDF; append #page=N to open it at a page, or use render_page to get an image.',
+        'Get one downloaded application in full: address, proposal, status, key dates, further information, location and every document with its type, date and a URL. Call this before reading documents or comments so you have exact filenames and the authority id. A document URL opens the PDF; append #page=N to open it at a page, or use render_page to get an image. For an application that has not been downloaded, use list_documents to read its document table without fetching the files.',
       inputSchema: getApplicationSchema,
       annotations: { readOnlyHint: true },
     },
@@ -689,6 +796,18 @@ export function registerTools(
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (args) => run(() => searchPlanit(ctx, args)),
+  );
+
+  server.registerTool(
+    'list_documents',
+    {
+      title: 'List application documents',
+      description:
+        "Read an application's document table from the council portal without downloading any files: filename, document type, date and description for every document, which is usually enough to tell whether a pack holds the drawings you need. Starts a background portal read on the first call and returns the stored list afterwards. Use download_application only for the applications you decide to keep, since it fetches every file.",
+      inputSchema: listDocumentsSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    (args) => run(() => listDocuments(ctx, args)),
   );
 
   server.registerTool(

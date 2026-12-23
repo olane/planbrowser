@@ -1,13 +1,20 @@
-import type { DocumentMeta, ApplicationMeta, Comment, ApplicationLocation, AuthorityConfig } from './types.js';
+import type {
+  DocumentMeta,
+  ApplicationMeta,
+  ApplicationInventory,
+  Comment,
+  ApplicationLocation,
+  AuthorityConfig,
+} from './types.js';
 import AdmZip from 'adm-zip';
 import fs from 'node:fs';
 import os from 'node:os';
-import { saveApplicationMeta, saveComments, getApplicationDir, getApplication } from './storage.js';
+import { saveApplicationMeta, saveComments, getApplicationDir, getApplication, clearInventory } from './storage.js';
 import { recordActivity } from './userData.js';
 import { parseWfsGeometry, geometryToLocation, escapeXml } from './geometry.js';
 import { diffMeta } from './diff.js';
 import { _electron as electron, chromium } from 'playwright';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import path from 'node:path';
 import { getAuthority, DEFAULT_AUTHORITY_ID } from './authorities.js';
 import { locationFromAddress } from './geocode.js';
@@ -24,15 +31,23 @@ export function extractDocId(urlOrName: string): string | undefined {
   return m?.[1];
 }
 
-export async function downloadDocuments(
-  page: Page,
-  download: DownloadFn,
-  outDir: string,
-  onProgress?: (message: string, current?: number, total?: number) => void,
-  previousDocs?: DocumentMeta[],
-  onCommitted?: (docs: DocumentMeta[]) => void,
-  signal?: AbortSignal,
-): Promise<DocumentMeta[]> {
+interface PortalDocumentRow {
+  baseName: string;
+  datePublished: string;
+  documentType: string;
+  description: string;
+  docId: string | undefined;
+  viewHref: string;
+  hasBulkCheck: boolean;
+  bulkCheckLocator: Locator;
+  linkLocator: Locator;
+  zipFilename: string;
+}
+
+// Reads the Documents tab's table into one row per distinct file. This is the
+// expensive-but-fast half of a download: it needs a portal session but fetches no
+// files, so a list-only read stops here.
+async function collectDocumentRows(page: Page): Promise<PortalDocumentRow[]> {
   console.log('Navigating to Documents tab...');
   const docsTab = page.locator('#tab_documents');
   if ((await docsTab.count()) > 0) {
@@ -41,7 +56,6 @@ export async function downloadDocuments(
     console.log('No documents tab found. Maybe there are no documents.');
     return [];
   }
-  const docs: DocumentMeta[] = [];
 
   // Idox installs differ in document table layout (Cambridge has a leading checkbox
   // column plus Measure/Drawing Number; Wigan has a compact 4-column table). Detect the
@@ -77,7 +91,7 @@ export async function downloadDocuments(
   const count = await rows.count();
   console.log(`Found ${count} documents.`);
 
-  const allDocs = [];
+  const allDocs: PortalDocumentRow[] = [];
 
   for (let i = 0; i < count; i++) {
     const row = rows.nth(i);
@@ -102,7 +116,6 @@ export async function downloadDocuments(
       }
 
       allDocs.push({
-        row,
         baseName,
         datePublished: date.trim(),
         documentType: type.trim(),
@@ -120,7 +133,7 @@ export async function downloadDocuments(
   // Dedupe on the underlying file id (falling back to file URL / zip member),
   // never on the rendered name, which distinct uploads can share.
   const seenFileIds = new Set<string>();
-  const uniqueDocs = allDocs.filter((d) => {
+  return allDocs.filter((d) => {
     const fileId = d.docId || d.viewHref || d.zipFilename || d.baseName;
     if (seenFileIds.has(fileId)) {
       console.log(`Skipping duplicate row (same file): ${d.baseName}`);
@@ -129,6 +142,35 @@ export async function downloadDocuments(
     seenFileIds.add(fileId);
     return true;
   });
+}
+
+// The filename a row will get on download: its rendered name plus the extension
+// the portal's file (or zip member) carries. Downloads re-allocate a name if the
+// file already exists, so a listed name can gain a " (2)" suffix later.
+function predictedFilename(row: PortalDocumentRow, usedNames: Set<string>): string {
+  const hrefPath = row.viewHref.split(/[?#]/)[0] ?? '';
+  const ext = path.extname(row.zipFilename) || path.extname(hrefPath) || '.pdf';
+  const name = `${row.baseName}${ext}`;
+  let candidate = name;
+  for (let i = 2; usedNames.has(candidate); i++) {
+    const stem = name.slice(0, name.length - ext.length);
+    candidate = `${stem} (${i})${ext}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
+export async function downloadDocuments(
+  page: Page,
+  download: DownloadFn,
+  outDir: string,
+  onProgress?: (message: string, current?: number, total?: number) => void,
+  previousDocs?: DocumentMeta[],
+  onCommitted?: (docs: DocumentMeta[]) => void,
+  signal?: AbortSignal,
+): Promise<DocumentMeta[]> {
+  const uniqueDocs = await collectDocumentRows(page);
+  const docs: DocumentMeta[] = [];
 
   // How many distinct documents each rendered name maps to. When it is more than
   // one, an existing file of that name can't be assumed to be any particular one.
@@ -546,6 +588,40 @@ function createPage(): Promise<PageHandle> {
   return process.env.PLANBROWSER_ELECTRON === '1' ? createElectronPage() : createChromiumPage();
 }
 
+// Runs portal work against a fresh page and always tears the browser down.
+// Aborting closes the page, which makes the in-flight Playwright call reject, so
+// a cancelled download or list unwinds through here rather than leaking a
+// browser.
+async function withPortalPage<T>(signal: AbortSignal | undefined, fn: (handle: PageHandle) => Promise<T>): Promise<T> {
+  const handle = await createPage();
+  let closePromise: Promise<void> | undefined;
+  const close = () => (closePromise ??= handle.close().catch(() => {}));
+
+  const onAbort = () => {
+    void close();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      await close();
+      throw new Error('Download cancelled');
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    return await fn(handle);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new Error('Download cancelled', { cause: err });
+    }
+    console.error('Error during execution:', err);
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    await close();
+  }
+}
+
 // Pick a stable, shareable URL for an application. After a single-result search
 // the browser sits on the session-bound "advancedSearchResults.do" page (Idox
 // stores the results server-side against the JSESSIONID), so page.url() 500s when
@@ -565,6 +641,107 @@ export function resolvePortalUrl(currentUrl: string, hrefs: string[]): string {
   return first ?? currentUrl;
 }
 
+interface PortalApplication {
+  meta: ApplicationMeta;
+  tabLinks: { text: string; href: string }[];
+}
+
+// Opens an application's details page from the portal's reference search and
+// reads the summary table. Shared by the full download and the list-only read,
+// so both land on the same application and reject the same wrong pages.
+async function openApplication(
+  page: Page,
+  reference: string,
+  authority: AuthorityConfig,
+  onProgress?: (message: string, current?: number, total?: number) => void,
+): Promise<PortalApplication> {
+  await page.goto(`${authority.baseUrl}/search.do?action=advanced&searchType=Application`);
+
+  await page.fill('#reference', reference);
+  await Promise.all([page.waitForNavigation(), page.click('input[type="submit"]')]);
+
+  if ((await page.locator('#searchResultsContainer').count()) > 0) {
+    throw new Error(
+      `Multiple results found for reference "${reference}" on ${authority.name}. Cannot determine the exact match.`,
+    );
+  } else if ((await page.locator('.messagebox:has-text("No results found")').count()) > 0) {
+    throw new Error(`Application reference "${reference}" not found on ${authority.name} (${authority.baseUrl}).`);
+  } else if (
+    !(await page.locator('#applicationDetails').count()) &&
+    !(await page.locator('#simpleDetailsTable').count())
+  ) {
+    const html = (await page.content()).slice(0, 500);
+    throw new Error(
+      `Did not land on the application details page for "${reference}" on ${authority.name}. Unexpected page structure (is this portal actually Idox?). HTML: ${html}`,
+    );
+  }
+
+  const title = await page.title();
+  console.log(`Page title: ${title}`);
+
+  const currentUrl = page.url();
+  const detailHrefs = await page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="applicationDetails.do"]')).map((a) => a.href),
+  );
+
+  const meta: ApplicationMeta = {
+    reference,
+    authorityId: authority.id,
+    address: '',
+    description: '',
+    status: '',
+    dates: {},
+    documents: [],
+    hasComments: false,
+    scrapedAt: new Date().toISOString(),
+    portalUrl: resolvePortalUrl(currentUrl, detailHrefs),
+  };
+
+  onProgress?.('Fetching application details');
+
+  const detailsTable = page.locator('#simpleDetailsTable tr');
+  const rowCount = await detailsTable.count();
+  for (let i = 0; i < rowCount; i++) {
+    const row = detailsTable.nth(i);
+    if ((await row.locator('th').count()) > 0 && (await row.locator('td').count()) > 0) {
+      const th = await row.locator('th').innerText();
+      const td = await row.locator('td').innerText();
+
+      const key = th.trim().replace(/:$/, '');
+      const value = td.trim();
+
+      if (key === 'Reference') {
+        meta.reference = value || meta.reference;
+        if (meta.reference.toUpperCase() !== reference.toUpperCase()) {
+          throw new Error(
+            `Landing page reference "${meta.reference}" does not match requested reference "${reference}" on ${authority.name}. Aborting to avoid downloading the wrong application.`,
+          );
+        }
+      } else if (key === 'Address') {
+        meta.address = value;
+      } else if (key === 'Proposal') {
+        meta.description = value;
+      } else if (key === 'Status') {
+        meta.status = value;
+      } else {
+        meta.dates[key] = value;
+      }
+    }
+  }
+
+  // Get tab URLs before we navigate away
+  const tabLinks = await page.evaluate(() => {
+    return Array.from(document.querySelectorAll('a'))
+      .filter((a) => a.href.includes('activeTab='))
+      .map((a) => ({
+        text: a.textContent.trim(),
+        href: a.href,
+      }));
+  });
+
+  return { meta, tabLinks };
+}
+
 export async function downloadApplication(
   reference: string,
   authorityId: string = DEFAULT_AUTHORITY_ID,
@@ -581,117 +758,14 @@ export async function downloadApplication(
     fs.mkdirSync(outDir, { recursive: true });
   }
 
-  const pageHandle = await createPage();
-  const { page, download } = pageHandle;
-  // Make close idempotent: both the abort handler and the finally block may
-  // try to tear the browser down. Cache the underlying promise so a second
-  // caller awaits the same teardown instead of returning early.
-  let closePromise: Promise<void> | undefined;
-  const close = () => (closePromise ??= pageHandle.close().catch(() => {}));
-
   const throwIfAborted = () => {
     if (signal?.aborted) {
       throw new Error('Download cancelled');
     }
   };
 
-  // Aborting tears down the browser, which makes the in-flight Playwright
-  // operation reject and unwinds through the try/finally below.
-  const onAbort = () => {
-    void close();
-  };
-  if (signal) {
-    if (signal.aborted) {
-      await close();
-      throw new Error('Download cancelled');
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  try {
-    await page.goto(`${authority.baseUrl}/search.do?action=advanced&searchType=Application`);
-
-    await page.fill('#reference', reference);
-    await Promise.all([page.waitForNavigation(), page.click('input[type="submit"]')]);
-
-    if ((await page.locator('#searchResultsContainer').count()) > 0) {
-      throw new Error(
-        `Multiple results found for reference "${reference}" on ${authority.name}. Cannot determine the exact match.`,
-      );
-    } else if ((await page.locator('.messagebox:has-text("No results found")').count()) > 0) {
-      throw new Error(`Application reference "${reference}" not found on ${authority.name} (${authority.baseUrl}).`);
-    } else if (
-      !(await page.locator('#applicationDetails').count()) &&
-      !(await page.locator('#simpleDetailsTable').count())
-    ) {
-      const html = (await page.content()).slice(0, 500);
-      throw new Error(
-        `Did not land on the application details page for "${reference}" on ${authority.name}. Unexpected page structure (is this portal actually Idox?). HTML: ${html}`,
-      );
-    }
-
-    const title = await page.title();
-    console.log(`Page title: ${title}`);
-
-    const currentUrl = page.url();
-    const detailHrefs = await page.evaluate(() =>
-      Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="applicationDetails.do"]')).map((a) => a.href),
-    );
-
-    const meta: ApplicationMeta = {
-      reference,
-      authorityId: authority.id,
-      address: '',
-      description: '',
-      status: '',
-      dates: {},
-      documents: [],
-      hasComments: false,
-      scrapedAt: new Date().toISOString(),
-      portalUrl: resolvePortalUrl(currentUrl, detailHrefs),
-    };
-
-    onProgress?.('Fetching application details');
-
-    const detailsTable = page.locator('#simpleDetailsTable tr');
-    const rowCount = await detailsTable.count();
-    for (let i = 0; i < rowCount; i++) {
-      const row = detailsTable.nth(i);
-      if ((await row.locator('th').count()) > 0 && (await row.locator('td').count()) > 0) {
-        const th = await row.locator('th').innerText();
-        const td = await row.locator('td').innerText();
-
-        const key = th.trim().replace(/:$/, '');
-        const value = td.trim();
-
-        if (key === 'Reference') {
-          meta.reference = value || meta.reference;
-          if (meta.reference.toUpperCase() !== reference.toUpperCase()) {
-            throw new Error(
-              `Landing page reference "${meta.reference}" does not match requested reference "${reference}" on ${authority.name}. Aborting to avoid downloading the wrong application.`,
-            );
-          }
-        } else if (key === 'Address') {
-          meta.address = value;
-        } else if (key === 'Proposal') {
-          meta.description = value;
-        } else if (key === 'Status') {
-          meta.status = value;
-        } else {
-          meta.dates[key] = value;
-        }
-      }
-    }
-
-    // Get tab URLs before we navigate away
-    const tabLinks = await page.evaluate(() => {
-      return Array.from(document.querySelectorAll('a'))
-        .filter((a) => a.href.includes('activeTab='))
-        .map((a) => ({
-          text: a.textContent.trim(),
-          href: a.href,
-        }));
-    });
+  return withPortalPage(signal, async ({ page, download }) => {
+    const { meta, tabLinks } = await openApplication(page, reference, authority, onProgress);
 
     const scrapeTabTable = async (tabName: string) => {
       const tab = tabLinks.find((t) => t.text.includes(tabName) || t.text === tabName);
@@ -793,6 +867,8 @@ export async function downloadApplication(
       signal,
     );
     persist();
+    // The downloaded metadata now supersedes any list-only read of this pack.
+    clearInventory(reference, authority.id);
     throwIfAborted();
 
     const { changes, message, newDocuments } = diffMeta(previous, meta);
@@ -808,14 +884,49 @@ export async function downloadApplication(
 
     console.log(`Done! Files saved in ${outDir}`);
     return meta;
-  } catch (err) {
-    if (signal?.aborted) {
-      throw new Error('Download cancelled', { cause: err });
-    }
-    console.error('Error during execution:', err);
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    await close();
-  }
+  });
+}
+
+// Reads an application's details and document table from the portal without
+// downloading a single file, so a large pack can be inspected (and skipped)
+// before it costs minutes of fetching. Nothing is written to the downloads
+// directory: the result is stored separately by the caller.
+export async function inspectApplication(
+  reference: string,
+  authorityId: string = DEFAULT_AUTHORITY_ID,
+  onProgress?: (message: string, current?: number, total?: number) => void,
+  signal?: AbortSignal,
+): Promise<ApplicationInventory> {
+  const authority = getAuthority(authorityId);
+  console.log(`Listing documents for reference: ${reference} (authority: ${authority.id})`);
+
+  return withPortalPage(signal, async ({ page }) => {
+    const { meta } = await openApplication(page, reference, authority, onProgress);
+    onProgress?.('Reading document list');
+
+    const rows = await collectDocumentRows(page);
+    const usedNames = new Set<string>();
+    const documents: DocumentMeta[] = rows.map((row) => ({
+      localFilename: predictedFilename(row, usedNames),
+      datePublished: row.datePublished,
+      documentType: row.documentType,
+      description: row.description,
+      ...(row.docId ? { docId: row.docId } : {}),
+    }));
+
+    return {
+      // The requested reference, not the portal's rendering of it: the list is
+      // saved, read and cleared under one key, and the portal only checks the
+      // reference case-insensitively.
+      reference,
+      authorityId: authority.id,
+      address: meta.address,
+      description: meta.description,
+      status: meta.status,
+      dates: meta.dates,
+      ...(meta.portalUrl ? { portalUrl: meta.portalUrl } : {}),
+      listedAt: new Date().toISOString(),
+      documents,
+    };
+  });
 }

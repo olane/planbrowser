@@ -74,6 +74,20 @@ export interface ApplicationMeta {
   customName?: string;
 }
 
+// A portal document list read without downloading any files, so an application's
+// pack can be inspected (and skipped) before paying for the download.
+export interface ApplicationInventory {
+  reference: string;
+  authorityId: string;
+  address: string;
+  description: string;
+  status: string;
+  dates: Record<string, string>;
+  portalUrl?: string;
+  listedAt: string;
+  documents: DocumentMeta[];
+}
+
 export interface ApplicationFlags {
   starred: boolean;
   archived: boolean;
@@ -123,13 +137,16 @@ export interface DocumentSearchHit {
   description: string;
   datePublished: string;
   snippet: DocumentSnippet;
-  // Character offset of the snippet's match in the document's extracted text,
-  // so a reader can start at the hit instead of scanning from the beginning.
+  // Character offset of the snippet's match: in the document's extracted text,
+  // or in the field named by `matchedIn` when the hit is a title match.
   offset: number;
   matches: number;
   // Set when the hit came from a drawing number rather than the literal query
   // (e.g. a citation of "KMC 23006/002" matching a sheet titled "23006/002").
   drawingNumber?: string;
+  // Set when the query matched the document's filename or description rather
+  // than its text, so a caller can tell a title match from a content one.
+  matchedIn?: 'filename' | 'description';
 }
 
 export const SEARCH_FILTER_KEYS = [
@@ -212,6 +229,9 @@ export interface QueueItem {
   reference: string;
   authorityId: string;
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+  // Reads the portal's document table without downloading any files, so an
+  // application can be inspected before paying for its whole pack.
+  listOnly?: boolean;
   error?: string;
   enqueuedAt: string;
   startedAt?: string;

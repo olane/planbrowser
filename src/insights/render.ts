@@ -169,14 +169,51 @@ export async function scanPage(pdf: PdfDocument, page: number, captionMinArea: n
   }
 }
 
+export interface PageCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// A crop of a very wide render would still need the whole page rasterised, so the
+// page render is capped and a narrow crop comes back at less than the requested
+// width rather than exhausting memory.
+export const MAX_RENDER_WIDTH = 4000;
+
 // Render a single page to a PNG at a target pixel width. Uses the pdf.js canvas
-// already available through unpdf plus @napi-rs/canvas.
-export async function renderPageToPng(pdf: PdfDocument, page: number, width: number): Promise<Buffer> {
-  const buffer = await renderPageAsImage(pdf, page, {
-    width,
-    canvasImport: () => import('@napi-rs/canvas'),
-  });
-  return Buffer.from(buffer);
+// already available through unpdf plus @napi-rs/canvas. With a crop (fractions of
+// the page), the page is rendered wide enough for that region to keep the
+// requested width, then cut out, so a title block stays readable in a small
+// result.
+export async function renderPageToPng(pdf: PdfDocument, page: number, width: number, crop?: PageCrop): Promise<Buffer> {
+  if (!crop) {
+    const buffer = await renderPageAsImage(pdf, page, {
+      width,
+      canvasImport: () => import('@napi-rs/canvas'),
+    });
+    return Buffer.from(buffer);
+  }
+
+  const renderWidth = Math.min(MAX_RENDER_WIDTH, Math.ceil(width / crop.width));
+  const full = Buffer.from(
+    await renderPageAsImage(pdf, page, {
+      width: renderWidth,
+      canvasImport: () => import('@napi-rs/canvas'),
+    }),
+  );
+
+  const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+  const image = await loadImage(full);
+  const sx = Math.min(image.width - 1, Math.max(0, Math.round(crop.x * image.width)));
+  const sy = Math.min(image.height - 1, Math.max(0, Math.round(crop.y * image.height)));
+  const cw = Math.max(1, Math.min(image.width - sx, Math.round(crop.width * image.width)));
+  const ch = Math.max(1, Math.min(image.height - sy, Math.round(crop.height * image.height)));
+
+  const canvas = createCanvas(cw, ch);
+  const context = canvas.getContext('2d');
+  context.drawImage(image, sx, sy, cw, ch, 0, 0, cw, ch);
+  return canvas.toBuffer('image/png');
 }
 
 // Release a document's resources. Generation opens many large PDFs in a

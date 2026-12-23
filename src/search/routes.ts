@@ -5,7 +5,7 @@ import { readDocumentText } from './text.js';
 import { startIndexJob } from './indexJob.js';
 import { resolveAuthority } from '../authorities.js';
 import { resolveApplicationMeta } from '../storage.js';
-import { closePdf, isPdf, openPdf, renderPageToPng } from '../insights/render.js';
+import { MAX_RENDER_WIDTH, closePdf, isPdf, openPdf, renderPageToPng, type PageCrop } from '../insights/render.js';
 
 export const documentSearchRouter = Router();
 
@@ -15,9 +15,10 @@ export const documentSearchRouter = Router();
 const DEFAULT_TEXT_LIMIT = 20000;
 const MAX_TEXT_LIMIT = 50000;
 
-// Rendered page width. Wide enough to read a title block and a plan legend,
-// small enough to return over MCP without a huge payload.
-const DEFAULT_PAGE_WIDTH = 1400;
+// Rendered page width. A dense drawing at 1400px runs to over a megabyte once
+// base64-encoded, which exceeds what many MCP clients accept in one result, so
+// the default stays small and callers raise it, or crop, when they need detail.
+const DEFAULT_PAGE_WIDTH = 800;
 const MIN_PAGE_WIDTH = 400;
 const MAX_PAGE_WIDTH = 2400;
 
@@ -31,6 +32,26 @@ function resolveAuthorityParam(raw: unknown): string | undefined {
     // Unknown authority: fall back to searching all authorities.
     return undefined;
   }
+}
+
+// A crop box as fractions of the page: "x,y,width,height". Null for a value that
+// is present but not a usable box, so the route can reject it.
+function cropParam(raw: unknown): PageCrop | null | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const parts = raw.split(',').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    return null;
+  }
+  const [x, y, width, height] = parts as [number, number, number, number];
+  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > 1.0001 || y + height > 1.0001) {
+    return null;
+  }
+  return { x, y, width, height };
 }
 
 // Null for a value that is present but not a plain integer, so the route can
@@ -157,6 +178,20 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/page/:page'
     res.status(400).json({ error: `width must be between ${MIN_PAGE_WIDTH} and ${MAX_PAGE_WIDTH}` });
     return;
   }
+  const crop = cropParam(req.query.crop);
+  if (crop === null) {
+    res.status(400).json({ error: 'crop must be x,y,width,height as fractions of the page, e.g. 0.6,0.8,0.4,0.2' });
+    return;
+  }
+  // A crop keeps its detail by rendering the whole page wider, up to a cap. Past
+  // it the region would come back narrower than asked, so refuse rather than
+  // return something smaller than the caller requested.
+  if (crop && width / crop.width > MAX_RENDER_WIDTH) {
+    res.status(400).json({
+      error: `crop is too narrow to return at ${width}px: the page would have to be rendered ${Math.ceil(width / crop.width)}px wide, over the ${MAX_RENDER_WIDTH}px limit. Use width ${Math.floor(MAX_RENDER_WIDTH * crop.width)} or less, or a wider crop.`,
+    });
+    return;
+  }
 
   const found = resolveApplicationMeta(req.params.ref, resolveAuthorityParam(req.query.authority));
   if (!found) {
@@ -186,7 +221,7 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/page/:page'
         if (page > pdf.numPages) {
           return { pages: pdf.numPages };
         }
-        return { pages: pdf.numPages, png: await renderPageToPng(pdf, page, width) };
+        return { pages: pdf.numPages, png: await renderPageToPng(pdf, page, width, crop) };
       } finally {
         await closePdf(pdf).catch(() => {});
       }

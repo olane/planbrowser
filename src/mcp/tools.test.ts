@@ -201,6 +201,7 @@ describe('planbrowser MCP tools', () => {
       'get_queue',
       'index_documents',
       'list_applications',
+      'list_documents',
       'read_document',
       'render_page',
       'search_documents',
@@ -399,6 +400,49 @@ describe('planbrowser MCP tools', () => {
 
     const queue = await (await fetch(`${baseUrl}/api/insights/queue`)).json();
     expect(queue).toEqual([]);
+  });
+
+  it('returns a stored document list for an application that is not downloaded', async () => {
+    const LISTED_REF = '26/04000/FUL';
+    const dir = appDir(LISTED_REF);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'inventory.json'),
+      JSON.stringify({
+        reference: LISTED_REF,
+        authorityId: 'cambridge',
+        address: 'Darwin Green, Cambridge',
+        description: 'Reserved matters',
+        status: 'Decided',
+        dates: { Decision: 'Granted Permission' },
+        listedAt: '2026-12-01T09:00:00.000Z',
+        documents: [
+          {
+            localFilename: '24 Feb 2026 - Drawings - 19467-BDW3-5-600 - WINDSOR ROAD CYCLEWAY PROPOSALS.pdf',
+            datePublished: '24 Feb 2026',
+            documentType: 'Drawings',
+            description: '19467-BDW3-5-600 - WINDSOR ROAD CYCLEWAY PROPOSALS',
+          },
+          {
+            localFilename: '24 Feb 2026 - Drawings - SITEWIDE LANDSCAPE MASTERPLAN.pdf',
+            datePublished: '24 Feb 2026',
+            documentType: 'Drawings',
+            description: 'SITEWIDE LANDSCAPE MASTERPLAN',
+          },
+        ],
+      }),
+    );
+
+    const { data } = await call('list_documents', { reference: LISTED_REF });
+    expect(data.status).toBe('ready');
+    expect(data.documentCount).toBe(2);
+    expect(data.documents.map((doc: { filename: string }) => doc.filename)).toEqual([
+      '24 Feb 2026 - Drawings - 19467-BDW3-5-600 - WINDSOR ROAD CYCLEWAY PROPOSALS.pdf',
+      '24 Feb 2026 - Drawings - SITEWIDE LANDSCAPE MASTERPLAN.pdf',
+    ]);
+    // The pack was never downloaded, so it must not appear as an application.
+    const listed = await call('list_applications', { query: LISTED_REF });
+    expect(listed.data.total).toBe(0);
   });
 
   it('reports an empty download queue', async () => {

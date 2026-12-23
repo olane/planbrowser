@@ -1,4 +1,5 @@
-import { downloadApplication } from './scraper.js';
+import { downloadApplication, inspectApplication } from './scraper.js';
+import { getApplication, saveInventory } from './storage.js';
 import { DEFAULT_AUTHORITY_ID } from './authorities.js';
 
 import type { QueueItem } from './types.js';
@@ -29,13 +30,18 @@ export class DownloadQueue {
     this.autoStart = options.autoStart ?? true;
   }
 
-  enqueue(reference: string, authorityId: string = DEFAULT_AUTHORITY_ID) {
-    // One item per application: a sync request for an application that already
-    // has an item re-arms that item rather than adding a second row. A finished
-    // item (completed, failed or cancelled) is therefore reset, so re-syncing a
-    // failed application clears its error instead of leaving the old failure
-    // behind next to a fresh success.
-    const existing = this.queue.find((item) => item.reference === reference && item.authorityId === authorityId);
+  enqueue(reference: string, authorityId: string = DEFAULT_AUTHORITY_ID, options: { listOnly?: boolean } = {}) {
+    const listOnly = options.listOnly === true;
+    // One item per application and kind: a sync request for an application that
+    // already has an item re-arms that item rather than adding a second row. A
+    // finished item (completed, failed or cancelled) is therefore reset, so
+    // re-syncing a failed application clears its error instead of leaving the old
+    // failure behind next to a fresh success. A list-only read is a separate
+    // item, so asking to list an application that is downloading does not
+    // cancel or re-arm the download.
+    const existing = this.queue.find(
+      (item) => item.reference === reference && item.authorityId === authorityId && !!item.listOnly === listOnly,
+    );
     if (existing) {
       if (existing.status !== 'pending' && existing.status !== 'in_progress') {
         this.resetToPending(existing);
@@ -49,6 +55,7 @@ export class DownloadQueue {
       reference,
       authorityId,
       status: 'pending',
+      ...(listOnly ? { listOnly: true } : {}),
       enqueuedAt: new Date().toISOString(),
     };
     this.queue.push(item);
@@ -168,21 +175,26 @@ export class DownloadQueue {
         delete item.error;
 
         try {
-          await downloadApplication(
-            item.reference,
-            item.authorityId,
-            (message, current, total) => {
-              if (this.currentRunId !== runId) {
-                return;
-              }
-              item.progress = {
-                message,
-                ...(current !== undefined ? { current } : {}),
-                ...(total !== undefined ? { total } : {}),
-              };
-            },
-            abort.signal,
-          );
+          const progress = (message: string, current?: number, total?: number) => {
+            if (this.currentRunId !== runId) {
+              return;
+            }
+            item.progress = {
+              message,
+              ...(current !== undefined ? { current } : {}),
+              ...(total !== undefined ? { total } : {}),
+            };
+          };
+          if (item.listOnly) {
+            const inventory = await inspectApplication(item.reference, item.authorityId, progress, abort.signal);
+            // A download of this application may have run while the list was
+            // queued; its metadata supersedes the list, so do not recreate one.
+            if (!getApplication(item.reference, item.authorityId)) {
+              saveInventory(inventory);
+            }
+          } else {
+            await downloadApplication(item.reference, item.authorityId, progress, abort.signal);
+          }
           if (this.currentRunId === runId) {
             item.status = 'completed';
             delete item.progress;

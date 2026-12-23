@@ -2,9 +2,17 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getApplicationDir, getApplications, getApplication, saveApplicationMeta } from './storage.js';
+import {
+  clearInventory,
+  getApplicationDir,
+  getApplications,
+  getApplication,
+  readInventory,
+  saveApplicationMeta,
+  saveInventory,
+} from './storage.js';
 import { setFlags } from './userData.js';
-import type { ApplicationMeta } from './types.js';
+import type { ApplicationInventory, ApplicationMeta } from './types.js';
 
 let tmpDir: string;
 
@@ -113,5 +121,55 @@ describe('getApplications', () => {
 
   it('returns an empty list when there are no downloads', () => {
     expect(getApplications()).toEqual([]);
+  });
+});
+
+describe('inventory', () => {
+  function inventory(reference: string, authorityId: string): ApplicationInventory {
+    return {
+      reference,
+      authorityId,
+      address: '1 High Street',
+      description: 'Erection of a shed',
+      status: 'Pending',
+      dates: {},
+      listedAt: '2024-01-01T00:00:00.000Z',
+      documents: [
+        {
+          localFilename: '01 Jan 2024 - Drawings - SITE PLAN.pdf',
+          datePublished: '01 Jan 2024',
+          documentType: 'Drawings',
+          description: 'SITE PLAN',
+        },
+      ],
+    };
+  }
+
+  it('round-trips a list and leaves the application out of the library', () => {
+    saveInventory(inventory('26/03198/FUL', 'cambridge'));
+
+    expect(readInventory('26/03198/FUL', 'cambridge')?.documents).toHaveLength(1);
+    // The reference is enough when no authority is named.
+    expect(readInventory('26/03198/FUL')?.authorityId).toBe('cambridge');
+    // Listing is not downloading: the library still has nothing.
+    expect(getApplications()).toEqual([]);
+    expect(getApplication('26/03198/FUL')).toBeNull();
+  });
+
+  it('does not answer for another authority when one is named', () => {
+    saveInventory(inventory('26/03198/FUL', 'cambridge'));
+
+    // The same reference exists in several authorities, so a scoped read must
+    // not fall through to another authority's directory.
+    expect(readInventory('26/03198/FUL', 'fenland')).toBeNull();
+  });
+
+  it('drops the list when a download supersedes it', () => {
+    saveInventory(inventory('26/03198/FUL', 'cambridge'));
+    clearInventory('26/03198/FUL', 'cambridge');
+
+    expect(readInventory('26/03198/FUL', 'cambridge')).toBeNull();
+    // Clearing an absent list is not an error.
+    expect(() => clearInventory('26/03999/FUL', 'cambridge')).not.toThrow();
   });
 });

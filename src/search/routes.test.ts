@@ -180,6 +180,50 @@ describe('GET /api/applications/:ref/documents/:filename/page/:page', () => {
     }
   });
 
+  it('rejects a crop that is not a box on the page', async () => {
+    for (const crop of ['nope', '0.5,0.5,0.6,0.5', '0,0,0,0.5', '0.5,0.5,0.5', '-0.1,0,0.5,0.5']) {
+      const url = pageUrl('Statement.pdf', '1', `crop=${encodeURIComponent(crop)}`);
+      expect({ crop, status: (await fetch(url)).status }).toEqual({ crop, status: 400 });
+    }
+  });
+
+  it('crops a region and keeps the requested width', async () => {
+    const pngWidth = (png: Buffer) => png.readUInt32BE(16);
+    const pngHeight = (png: Buffer) => png.readUInt32BE(20);
+
+    const full = Buffer.from(await (await fetch(pageUrl('Statement.pdf', '1', 'width=600'))).arrayBuffer());
+    // A crop is rendered at the width the region needs to stay 600px wide, so the
+    // region keeps its detail instead of shrinking with the page.
+    const strip = Buffer.from(
+      await (await fetch(pageUrl('Statement.pdf', '1', 'width=600&crop=0,0,1,0.5'))).arrayBuffer(),
+    );
+    const whole = Buffer.from(
+      await (await fetch(pageUrl('Statement.pdf', '1', 'width=600&crop=0,0,1,1'))).arrayBuffer(),
+    );
+
+    expect(pngWidth(full)).toBe(600);
+    expect(pngWidth(strip)).toBe(600);
+    expect(pngWidth(whole)).toBe(600);
+    expect(pngHeight(whole)).toBe(pngHeight(full));
+    expect(pngHeight(strip)).toBeLessThan(pngHeight(full));
+    expect(strip.length).toBeLessThan(full.length);
+    expect(strip.equals(full)).toBe(false);
+  });
+
+  it('keeps the requested width for a crop narrower than the page', async () => {
+    // Rendering at the requested width and then cropping would return 150px here.
+    const res = await fetch(pageUrl('Statement.pdf', '1', 'width=600&crop=0.5,0,0.25,1'));
+    expect(res.status).toBe(200);
+    const png = Buffer.from(await res.arrayBuffer());
+    expect(png.readUInt32BE(16)).toBe(600);
+  });
+
+  it('refuses a crop too narrow to return at the requested width', async () => {
+    const res = await fetch(pageUrl('Statement.pdf', '1', 'width=2400&crop=0,0,0.05,0.05'));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('4000');
+  });
+
   it('only renders PDFs listed in the application', async () => {
     expect((await fetch(pageUrl('Letter.doc', '1'))).status).toBe(400);
     expect((await fetch(pageUrl('Other.pdf', '1'))).status).toBe(404);
