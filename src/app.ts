@@ -334,7 +334,10 @@ export function createApp(): express.Express {
   app.use(documentSearchRouter);
 
   // A list-only read of an application's document table, taken from the portal
-  // without downloading any files. `none` means nothing has been read yet.
+  // without downloading any files. Also reports a read that is running or that
+  // failed, so a caller can wait rather than starting the same read again. The
+  // authority is resolved here, which is what lets the queue item be matched
+  // exactly: the same reference exists in several authorities.
   app.get('/api/applications/:ref/documents/list', (req, res) => {
     const rawAuthority = typeof req.query.authority === 'string' ? req.query.authority : undefined;
     let authorityId: string | undefined;
@@ -345,8 +348,30 @@ export function createApp(): express.Express {
         // Unknown authority: fall back to searching all authorities
       }
     }
+
     const inventory = readInventory(req.params.ref, authorityId);
-    res.json(inventory ? { status: 'ready', inventory } : { status: 'none' });
+    if (inventory) {
+      res.json({ status: 'ready', inventory });
+      return;
+    }
+
+    const item = downloadQueue
+      .getQueue()
+      .find(
+        (queued) =>
+          queued.listOnly === true &&
+          queued.reference === req.params.ref &&
+          (!authorityId || queued.authorityId === authorityId),
+      );
+    if (item?.status === 'failed') {
+      res.json({ status: 'failed', error: item.error ?? 'The portal read failed.' });
+      return;
+    }
+    if (item && (item.status === 'pending' || item.status === 'in_progress')) {
+      res.json({ status: 'queued', item });
+      return;
+    }
+    res.json({ status: 'none' });
   });
 
   // Automatically-derived summary + most relevant images/plans/renders

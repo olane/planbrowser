@@ -554,8 +554,10 @@ const listDocumentsSchema = z.object({
 });
 
 interface InventoryResponse {
-  status: 'ready' | 'none';
+  status: 'ready' | 'queued' | 'failed' | 'none';
   inventory?: ApplicationInventory;
+  item?: QueueItem;
+  error?: string;
 }
 
 // The document table is all an agent needs to judge a pack: the drawing number
@@ -608,18 +610,16 @@ async function listDocuments(ctx: ToolContext, args: z.infer<typeof listDocument
     // Re-enqueueing would reset an item that already failed or is running, so
     // report that state instead: a polling model must not start a fresh portal
     // read on every call, and a failed read must not disappear behind "queued".
-    const queue = await ctx.client.get<QueueItem[]>('/api/queue');
-    const existing = queue.find((item) => item.listOnly === true && item.reference === args.reference);
-    if (existing?.status === 'failed') {
+    if (data.status === 'failed') {
       return {
         status: 'failed',
         reference: args.reference,
-        error: existing.error ?? 'The portal read failed.',
+        error: data.error ?? 'The portal read failed.',
         hint: 'Call again with refresh: true to read the portal once more.',
       };
     }
-    if (existing && (existing.status === 'pending' || existing.status === 'in_progress')) {
-      return queuedResult(existing);
+    if (data.status === 'queued' && data.item) {
+      return queuedResult(data.item);
     }
   }
 
