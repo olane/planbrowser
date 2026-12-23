@@ -3,7 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import { searchPlanIt } from './planit.js';
 import { geocodePostcode } from './geocode.js';
-import { getApplications, getApplication } from './storage.js';
+import { getApplications, getApplication, readInventory } from './storage.js';
 import { downloadQueue } from './queue.js';
 import { resolveAuthority, DEFAULT_AUTHORITY_ID } from './authorities.js';
 import { setFlags, readActivity, setDocFlags } from './userData.js';
@@ -92,12 +92,12 @@ export function createApp(): express.Express {
 
   app.post('/api/download', (req, res) => {
     try {
-      const { reference, authority } = req.body;
+      const { reference, authority, listOnly } = req.body;
       if (!reference) {
         return res.status(400).json({ error: 'Reference is required' });
       }
       const resolved = resolveAuthority(authority);
-      const item = downloadQueue.enqueue(reference, resolved.id);
+      const item = downloadQueue.enqueue(reference, resolved.id, { listOnly: listOnly === true });
       res.json({ success: true, item, authority: resolved });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -332,6 +332,22 @@ export function createApp(): express.Express {
 
   // Search a single application's documents by content
   app.use(documentSearchRouter);
+
+  // A list-only read of an application's document table, taken from the portal
+  // without downloading any files. `none` means nothing has been read yet.
+  app.get('/api/applications/:ref/documents/list', (req, res) => {
+    const rawAuthority = typeof req.query.authority === 'string' ? req.query.authority : undefined;
+    let authorityId: string | undefined;
+    if (rawAuthority) {
+      try {
+        authorityId = resolveAuthority(rawAuthority).id;
+      } catch {
+        // Unknown authority: fall back to searching all authorities
+      }
+    }
+    const inventory = readInventory(req.params.ref, authorityId);
+    res.json(inventory ? { status: 'ready', inventory } : { status: 'none' });
+  });
 
   // Automatically-derived summary + most relevant images/plans/renders
   app.use(insightsRouter);

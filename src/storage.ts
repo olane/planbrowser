@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApplicationMeta, Comment, DocumentMeta } from './types.js';
+import type { ApplicationMeta, ApplicationInventory, Comment, DocumentMeta } from './types.js';
 import { DEFAULT_AUTHORITY_ID } from './authorities.js';
 import { getFlags, getDocFlags } from './userData.js';
 import { getDownloadsDir } from './config.js';
@@ -159,6 +159,49 @@ function dedupeMeta(meta: ApplicationMeta): ApplicationMeta {
       return true;
     }),
   };
+}
+
+// A list-only read stores its result separately from metadata.json: the
+// application is not downloaded, so it must not appear in the library or offer
+// document links that would 404.
+export function saveInventory(inventory: ApplicationInventory): void {
+  const outDir = getApplicationDir(inventory.reference, inventory.authorityId);
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
+  atomicWriteJson(path.join(outDir, 'inventory.json'), inventory);
+}
+
+export function readInventory(reference: string, authorityId?: string): ApplicationInventory | null {
+  const candidates: string[] = [];
+  if (authorityId) {
+    candidates.push(getApplicationDir(reference, authorityId));
+  }
+  const safeRef = safeReference(reference);
+  candidates.push(path.join(getDownloadsDir(), safeRef));
+  if (fs.existsSync(getDownloadsDir())) {
+    for (const dir of fs.readdirSync(getDownloadsDir())) {
+      const appDir = path.join(getDownloadsDir(), dir);
+      if (fs.statSync(appDir).isDirectory()) {
+        candidates.push(path.join(appDir, safeRef));
+      }
+    }
+  }
+
+  for (const dir of candidates) {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(dir, 'inventory.json'), 'utf-8')) as ApplicationInventory;
+    } catch {
+      // Not listed from this directory; try the next layout.
+    }
+  }
+  return null;
+}
+
+// A completed download supersedes its list-only read, so the inventory is
+// dropped rather than left to be served as a stale, file-less copy.
+export function clearInventory(reference: string, authorityId: string = DEFAULT_AUTHORITY_ID): void {
+  fs.rmSync(path.join(getApplicationDir(reference, authorityId), 'inventory.json'), { force: true });
 }
 
 export function saveComments(reference: string, comments: Comment[], authorityId: string = DEFAULT_AUTHORITY_ID): void {

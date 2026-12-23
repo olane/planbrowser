@@ -25,6 +25,17 @@ describe('DownloadQueue', () => {
     expect(queue.getQueue()).toHaveLength(2);
   });
 
+  it('keeps a list-only read separate from a download of the same application', () => {
+    const queue = new DownloadQueue({ autoStart: false });
+    const download = queue.enqueue('24/0001/FUL', 'cambridge');
+    const list = queue.enqueue('24/0001/FUL', 'cambridge', { listOnly: true });
+
+    expect(list.id).not.toBe(download.id);
+    expect(queue.getQueue().map((i) => i.listOnly ?? false)).toEqual([false, true]);
+    // Asking again re-arms the list item rather than the download.
+    expect(queue.enqueue('24/0001/FUL', 'cambridge', { listOnly: true }).id).toBe(list.id);
+  });
+
   it('defaults the authority to cambridge', () => {
     const queue = new DownloadQueue({ autoStart: false });
     const item = queue.enqueue('24/0001/FUL');

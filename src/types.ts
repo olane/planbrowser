@@ -74,6 +74,20 @@ export interface ApplicationMeta {
   customName?: string;
 }
 
+// A portal document list read without downloading any files, so an application's
+// pack can be inspected (and skipped) before paying for the download.
+export interface ApplicationInventory {
+  reference: string;
+  authorityId: string;
+  address: string;
+  description: string;
+  status: string;
+  dates: Record<string, string>;
+  portalUrl?: string;
+  listedAt: string;
+  documents: DocumentMeta[];
+}
+
 export interface ApplicationFlags {
   starred: boolean;
   archived: boolean;
@@ -130,6 +144,9 @@ export interface DocumentSearchHit {
   // Set when the hit came from a drawing number rather than the literal query
   // (e.g. a citation of "KMC 23006/002" matching a sheet titled "23006/002").
   drawingNumber?: string;
+  // Set when the query matched the document's filename, description or type
+  // rather than its text, so a caller can tell a title match from a content one.
+  matchedIn?: 'filename' | 'description' | 'documentType';
 }
 
 export const SEARCH_FILTER_KEYS = [
@@ -212,6 +229,9 @@ export interface QueueItem {
   reference: string;
   authorityId: string;
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+  // Reads the portal's document table without downloading any files, so an
+  // application can be inspected before paying for its whole pack.
+  listOnly?: boolean;
   error?: string;
   enqueuedAt: string;
   startedAt?: string;
