@@ -33,14 +33,14 @@ const routes: RouteRecordRaw[] = [
     component: Queue,
   },
   {
-    path: '/app/:ref',
-    name: 'Viewer',
+    path: '/app/:authority/:ref',
+    name: 'Application',
     component: Viewer,
   },
   {
-    // Insights review tool. Reachable by knowing the /review/<ref> URL; its
-    // server endpoints persist feedback to the review store.
-    path: '/review/:ref',
+    // Insights review tool. Reachable by knowing the /review/<authority>/<ref>
+    // URL; its server endpoints persist feedback to the review store.
+    path: '/review/:authority/:ref',
     name: 'Review',
     component: () => import('./pages/Review.vue'),
   },

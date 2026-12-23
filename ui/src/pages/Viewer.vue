@@ -106,7 +106,7 @@
                 <span v-if="index > 0">, </span>
                 <router-link
                   v-if="rel.downloaded"
-                  :to="applicationPath(rel.reference, app.authorityId)"
+                  :to="applicationPath(rel.reference, app.authorityId ?? authorityParam)"
                   :title="relatedTitle(rel)"
                   :class="$style.relatedLink"
                   >{{ rel.reference }}</router-link
@@ -650,12 +650,10 @@ import ui from '../styles/primitives.module.css';
 const route = useRoute();
 const styles = useCssModule();
 const refParam = computed(() => route.params.ref as string);
-// References are only unique within an authority. The query parameter keeps a
-// link to a downloaded application unambiguous; old links without it still fall
-// back to the first match on the server.
+// References are only unique within an authority, so the viewer route carries it.
 const authorityParam = computed(() => {
-  const value = route.query.authority;
-  return typeof value === 'string' && value ? value : undefined;
+  const value = route.params.authority;
+  return typeof value === 'string' ? value : '';
 });
 const app = ref<ApplicationMeta | null>(null);
 const loading = ref(true);

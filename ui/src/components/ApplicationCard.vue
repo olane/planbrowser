@@ -22,7 +22,7 @@
           </svg>
         </button>
         <router-link
-          :to="applicationPath(app.reference, app.authorityId)"
+          :to="applicationPath(app.reference, app.authorityId ?? DEFAULT_AUTHORITY_ID)"
           :class="$style.appLink"
           :title="app.reference"
           >{{ app.customName || app.reference }}</router-link
