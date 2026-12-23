@@ -40,11 +40,11 @@ install_deps .
 install_deps ui
 
 step "Playwright Chromium"
-if compgen -G "$HOME/.cache/ms-playwright/chromium-*" > /dev/null; then
-  echo "chromium already installed"
-else
-  npx playwright install chromium
-fi
+# Always run the installer: it is a no-op when the revision this Playwright
+# expects is present, and checks that revision rather than any chromium-*
+# directory, which an older Playwright leaves behind. Skipping on "a chromium
+# exists" left scrapes failing with "Executable doesn't exist" after a bump.
+npx playwright install chromium
 
 step "Downloads directory"
 mkdir -p downloads
