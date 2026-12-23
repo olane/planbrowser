@@ -5,6 +5,47 @@
       <div :class="$style.header">
         <h2 :class="$style.title">Downloaded Applications</h2>
         <div :class="$style.toolbar">
+          <div ref="viewMenuRef" :class="$style.viewGroup">
+            <button
+              @click="viewMenuOpen = !viewMenuOpen"
+              :aria-expanded="viewMenuOpen"
+              aria-haspopup="true"
+              title="Display options"
+              :class="[ui.btn, ui.btnOutline, $style.viewButton]"
+            >
+              <span>View</span>
+              <svg
+                :class="[$style.chevron, viewMenuOpen ? $style.chevronOpen : '']"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+              </svg>
+            </button>
+            <div v-if="viewMenuOpen" :class="[$style.menu, $style.viewMenu]" role="menu">
+              <p :class="$style.menuLabel">Display</p>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                :aria-checked="groupRelated"
+                @click="toggleGroupRelated"
+                :class="$style.menuItem"
+              >
+                <span :class="$style.menuItemLabel">
+                  <svg v-if="groupRelated" :class="$style.check" fill="currentColor" viewBox="0 0 20 20">
+                    <path
+                      fill-rule="evenodd"
+                      d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z"
+                      clip-rule="evenodd"
+                    />
+                  </svg>
+                  Group related applications
+                </span>
+                <span v-if="relatedGroupCount > 0" :class="$style.menuCount">{{ relatedGroupCount }}</span>
+              </button>
+            </div>
+          </div>
           <button
             v-if="mappedCount > 0"
             @click="showAppsMap = !showAppsMap"
@@ -109,13 +150,26 @@
         No active applications. Archived applications are on the Archived page.
       </div>
       <div v-else :class="$style.grid">
-        <ApplicationCard
-          v-for="app in activeApps"
-          :key="app.reference"
-          :app="app"
-          :queue-status="getQueueStatus(app.reference)"
-          @changed="fetchApps"
-        />
+        <template v-for="group in appGroups" :key="group.key">
+          <div v-if="group.apps.length > 1" :class="$style.relatedGroup">
+            <p :class="$style.groupLabel">Related applications</p>
+            <div :class="$style.groupGrid">
+              <ApplicationCard
+                v-for="app in group.apps"
+                :key="app.reference"
+                :app="app"
+                :queue-status="getQueueStatus(app.reference)"
+                @changed="fetchApps"
+              />
+            </div>
+          </div>
+          <ApplicationCard
+            v-else
+            :app="group.apps[0]!"
+            :queue-status="getQueueStatus(group.apps[0]!.reference)"
+            @changed="fetchApps"
+          />
+        </template>
       </div>
     </section>
   </div>
@@ -124,11 +178,14 @@
 import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue';
 import { isAwaitingDecision } from '../../../src/decision.js';
 import type { SyncScope } from '../../../src/decision.js';
+import type { ApplicationMeta } from '../../../src/types.js';
+import { groupRelatedApplications } from '../utils';
 
 // The bulk-sync scopes offered by the toolbar dropdown. The most recently used
 // scope is remembered (per browser) so the button's default action matches it.
 type ScopeKey = 'all' | 'starred' | 'awaitingDecision';
 const SYNC_SCOPE_KEY = 'planbrowser.syncScope';
+const GROUP_RELATED_KEY = 'planbrowser.groupRelated';
 const scopeOptions: { key: ScopeKey; label: string; scope: SyncScope; titlePart: string }[] = [
   { key: 'all', label: 'Everything', scope: { all: true }, titlePart: 'every downloaded application' },
   { key: 'starred', label: 'Starred', scope: { starred: true }, titlePart: 'your starred applications' },
@@ -158,6 +215,33 @@ const { apps: downloadedApps, loading: loadingApps, fetchApps } = useApplication
 const activeApps = computed(() =>
   downloadedApps.value.filter((a) => !a.archived).sort((a, b) => Number(!!b.starred) - Number(!!a.starred)),
 );
+
+// Related Cases links are stored on each application, so a family can be
+// regrouped on the page even though only one side (usually the child) lists the
+// link. On by default; turning it off restores the flat, starred-first list.
+interface AppGroup {
+  key: string;
+  apps: ApplicationMeta[];
+}
+
+const groupRelated = ref(localStorage.getItem(GROUP_RELATED_KEY) !== 'false');
+const relatedGroups = computed(() => groupRelatedApplications(activeApps.value));
+const relatedGroupCount = computed(() => relatedGroups.value.filter((group) => group.length > 1).length);
+const appGroups = computed<AppGroup[]>(() => {
+  if (!groupRelated.value) {
+    return activeApps.value.map((app) => ({ key: `app:${app.reference}`, apps: [app] }));
+  }
+  return relatedGroups.value.map((apps) => ({
+    key: `group:${apps.map((app) => app.reference).join('|')}`,
+    apps,
+  }));
+});
+
+const toggleGroupRelated = () => {
+  groupRelated.value = !groupRelated.value;
+  localStorage.setItem(GROUP_RELATED_KEY, String(groupRelated.value));
+  viewMenuOpen.value = false;
+};
 
 const { showAppsMap, mappedApps, mappedCount, unmappedCount } = useApplicationsMap(activeApps);
 
@@ -190,6 +274,8 @@ const defaultScopeTitle = computed(() => `Re-scrape ${scopeMeta(defaultScope.val
 
 const syncMenuOpen = ref(false);
 const syncMenuRef = ref<HTMLElement | null>(null);
+const viewMenuOpen = ref(false);
+const viewMenuRef = ref<HTMLElement | null>(null);
 
 // If the queue starts running while the menu is open, the toolbar is replaced by
 // the "view queue" button, so close the menu to avoid it reappearing afterwards.
@@ -224,11 +310,15 @@ const onDocumentClick = (e: Event) => {
   if (syncMenuRef.value && !syncMenuRef.value.contains(e.target as Node)) {
     syncMenuOpen.value = false;
   }
+  if (viewMenuRef.value && !viewMenuRef.value.contains(e.target as Node)) {
+    viewMenuOpen.value = false;
+  }
 };
 
 const onKeydown = (e: KeyboardEvent) => {
   if (e.key === 'Escape') {
     syncMenuOpen.value = false;
+    viewMenuOpen.value = false;
   }
 };
 
@@ -343,6 +433,30 @@ onBeforeUnmount(() => {
 .syncGroup {
   position: relative;
   display: inline-flex;
+}
+
+.viewGroup {
+  position: relative;
+  display: inline-flex;
+}
+
+.viewButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.375rem 0.75rem;
+  background: #fff;
+  border-color: var(--color-gray-300);
+  color: var(--color-gray-700);
+  box-shadow: var(--shadow-sm);
+}
+
+.viewButton:hover {
+  background: var(--color-gray-50);
+}
+
+.viewMenu {
+  width: 16rem;
 }
 
 .syncMain {
@@ -470,14 +584,45 @@ onBeforeUnmount(() => {
   gap: 1rem;
 }
 
+.relatedGroup {
+  grid-column: 1 / -1;
+  padding: 0.75rem;
+  background: var(--color-gray-50);
+  border: 1px solid var(--color-gray-200);
+  border-radius: var(--radius);
+}
+
+.groupLabel {
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-gray-500);
+}
+
+.groupGrid {
+  display: grid;
+  gap: 1rem;
+}
+
 @media (min-width: 768px) {
   .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .groupGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (min-width: 1024px) {
   .grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .groupGrid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

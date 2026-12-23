@@ -1,4 +1,4 @@
-import type { InsightsProgress } from '../../src/types.js';
+import type { ApplicationMeta, InsightsProgress } from '../../src/types.js';
 
 export function timeAgo(dateStr: string | undefined): string {
   if (!dateStr) {
@@ -282,6 +282,62 @@ export function groupDocuments<T extends { description?: string }>(docs: T[]): D
   });
 
   return entries;
+}
+
+// Collapses applications into groups connected by the portal's Related Cases
+// links, treating a link in either direction as an edge. A chain (condition
+// discharge → reserved matters → outline) becomes one group, which is the point:
+// the family stays together on the page. Input order is preserved both between
+// groups and inside them, so the caller's starred-first ordering still decides
+// what leads.
+export function groupRelatedApplications(apps: ApplicationMeta[]): ApplicationMeta[][] {
+  const indexByReference = new Map<string, number>();
+  apps.forEach((app, index) => {
+    indexByReference.set(app.reference.toUpperCase(), index);
+  });
+
+  const parent = apps.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) {
+      root = parent[root];
+    }
+    let node = index;
+    while (parent[node] !== root) {
+      const next = parent[node];
+      parent[node] = root;
+      node = next;
+    }
+    return root;
+  };
+  const union = (a: number, b: number) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA !== rootB) {
+      parent[rootB] = rootA;
+    }
+  };
+
+  apps.forEach((app, index) => {
+    for (const related of app.relatedApplications ?? []) {
+      const relatedIndex = indexByReference.get(related.reference.toUpperCase());
+      if (relatedIndex !== undefined) {
+        union(index, relatedIndex);
+      }
+    }
+  });
+
+  const groups = new Map<number, ApplicationMeta[]>();
+  apps.forEach((app, index) => {
+    const root = find(index);
+    const group = groups.get(root);
+    if (group) {
+      group.push(app);
+    } else {
+      groups.set(root, [app]);
+    }
+  });
+  return [...groups.values()];
 }
 
 interface HighlightSegment {

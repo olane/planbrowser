@@ -100,6 +100,28 @@
             <div :class="$style.statusWrap">
               <span :class="[ui.toneBlue, $style.statusBadge]">{{ app.status }}</span>
             </div>
+            <div v-if="relatedApplications.length" :class="$style.related">
+              <span :class="$style.relatedLabel">{{ relatedLabel }}</span>
+              <template v-for="(rel, index) in relatedApplications" :key="rel.reference">
+                <span v-if="index > 0">, </span>
+                <router-link
+                  v-if="rel.downloaded"
+                  :to="`/app/${encodeURIComponent(rel.reference)}`"
+                  :title="relatedTitle(rel)"
+                  :class="$style.relatedLink"
+                  >{{ rel.reference }}</router-link
+                >
+                <a
+                  v-else
+                  :href="rel.portalUrl"
+                  target="_blank"
+                  rel="noopener"
+                  :title="relatedTitle(rel)"
+                  :class="$style.relatedLink"
+                  >{{ rel.reference }} ↗</a
+                >
+              </template>
+            </div>
           </div>
 
           <div>
@@ -612,6 +634,7 @@ import type {
   DocumentSearchHit,
   DocumentSnippet,
   InsightImageKind,
+  RelatedApplication,
 } from '../../../src/types.js';
 import { KIND_ORDER, KIND_GROUP_LABELS, kindLabel } from '../../../src/insights/kinds.js';
 import { createMap } from '../map';
@@ -666,6 +689,31 @@ const waitingForDownload = computed(() => !app.value && isDownloading.value);
 
 const commentsList = ref<Comment[]>([]);
 const activeTab = ref('documents');
+
+// References of applications already downloaded here, so a related application
+// can link into its own viewer page instead of out to the portal.
+const downloadedReferences = ref<Set<string>>(new Set());
+const relatedApplications = computed(() => {
+  const related = app.value?.relatedApplications ?? [];
+  return related.map((rel) => ({
+    ...rel,
+    downloaded: downloadedReferences.value.has(rel.reference.toUpperCase()),
+  }));
+});
+const relatedTitle = (rel: RelatedApplication & { downloaded: boolean }) =>
+  [rel.description, rel.status, rel.downloaded ? undefined : 'Opens on the portal'].filter(Boolean).join(' — ');
+const relatedLabel = computed(() =>
+  relatedApplications.value.length === 1 ? 'Related application:' : 'Related applications:',
+);
+
+async function loadDownloadedReferences() {
+  try {
+    const apps = await api.fetchApplications();
+    downloadedReferences.value = new Set(apps.map((a) => a.reference.toUpperCase()));
+  } catch (e) {
+    console.error(e);
+  }
+}
 const commentsError = ref('');
 const docSearch = ref('');
 const commentSearch = ref('');
@@ -1202,12 +1250,13 @@ watch(refParam, () => {
   nameError.value = '';
   lastWasDownloading = false;
   loading.value = true;
+  loadDownloadedReferences();
   fetchApp();
 });
 
 onMounted(async () => {
   document.title = 'PlanBrowser';
-  await fetchApp();
+  await Promise.all([fetchApp(), loadDownloadedReferences()]);
   lastWasDownloading = isDownloading.value;
 });
 </script>
@@ -1456,6 +1505,26 @@ onMounted(async () => {
   font-size: 0.75rem;
   line-height: 1rem;
   font-weight: 500;
+}
+
+.related {
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--color-gray-600);
+}
+
+.relatedLabel {
+  margin-right: 0.25rem;
+}
+
+.relatedLink {
+  font-weight: 500;
+  color: var(--color-blue-600);
+}
+
+.relatedLink:hover {
+  text-decoration: underline;
 }
 
 .sectionTitleBorder {
