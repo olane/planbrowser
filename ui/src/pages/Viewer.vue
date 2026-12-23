@@ -111,15 +111,28 @@
                   :class="$style.relatedLink"
                   >{{ rel.reference }}</router-link
                 >
-                <a
-                  v-else
-                  :href="rel.portalUrl"
-                  target="_blank"
-                  rel="noopener"
-                  :title="relatedTitle(rel)"
-                  :class="$style.relatedLink"
-                  >{{ rel.reference }} ↗</a
-                >
+                <template v-else>
+                  <a
+                    :href="rel.portalUrl"
+                    target="_blank"
+                    rel="noopener"
+                    :title="relatedTitle(rel)"
+                    :class="$style.relatedLink"
+                    >{{ rel.reference }} ↗</a
+                  >
+                  <button
+                    type="button"
+                    @click="downloadRelated(rel)"
+                    :disabled="['pending', 'in_progress'].includes(relatedDownloadStatus(rel.reference))"
+                    :title="relatedDownloadError(rel.reference) || 'Download this application'"
+                    :class="$style.relatedDownload"
+                  >
+                    {{ relatedDownloadLabel(rel.reference) }}
+                  </button>
+                  <span v-if="relatedDownloadError(rel.reference)" :class="$style.relatedError">
+                    {{ relatedDownloadError(rel.reference) }}
+                  </span>
+                </template>
               </template>
             </div>
           </div>
@@ -644,7 +657,7 @@ import { useInsights } from '../composables/useInsights';
 import DocumentList from '../components/DocumentList.vue';
 import Highlight from '../components/Highlight.vue';
 import { useRoute } from 'vue-router';
-import { queueItems } from '../queueStore';
+import { getQueueStatus, queueItems, refreshQueue } from '../queueStore';
 import ui from '../styles/primitives.module.css';
 
 const route = useRoute();
@@ -730,6 +743,35 @@ const relatedTitle = (rel: RelatedApplication & { downloaded: boolean }) =>
 const relatedLabel = computed(() =>
   relatedApplications.value.length === 1 ? 'Related application:' : 'Related applications:',
 );
+
+const relatedDownloadErrors = ref<Record<string, string>>({});
+const relatedDownloadStatus = (reference: string) => getQueueStatus(reference);
+const relatedDownloadLabel = (reference: string) => {
+  const status = relatedDownloadStatus(reference);
+  if (status === 'pending') {
+    return 'Queued';
+  }
+  if (status === 'in_progress') {
+    return 'Downloading…';
+  }
+  if (status === 'failed') {
+    return 'Retry download';
+  }
+  return 'Download';
+};
+const relatedDownloadError = (reference: string) => relatedDownloadErrors.value[reference] ?? '';
+const downloadRelated = async (rel: RelatedApplication) => {
+  relatedDownloadErrors.value = { ...relatedDownloadErrors.value, [rel.reference]: '' };
+  try {
+    await api.downloadApplication(rel.reference, app.value?.authorityId ?? authorityParam.value);
+    await refreshQueue();
+  } catch (err: any) {
+    relatedDownloadErrors.value = {
+      ...relatedDownloadErrors.value,
+      [rel.reference]: err.message || 'Failed to download',
+    };
+  }
+};
 
 async function loadDownloadedReferences() {
   try {
@@ -1258,13 +1300,26 @@ const fetchApp = async () => {
 // whenever it is (or has just been) downloaded — that streams the progressively
 // committed metadata into the page and grabs the final state on completion.
 let lastWasDownloading = false;
-watch(queueItems, async () => {
+watch(queueItems, async (items, oldItems) => {
   const nowDownloading = isDownloading.value;
   if (nowDownloading || lastWasDownloading) {
     lastWasDownloading = nowDownloading;
     await fetchApp();
   } else {
     lastWasDownloading = nowDownloading;
+  }
+
+  // A related download finishing elsewhere in the queue should turn its portal
+  // link into an internal one and remove its download button.
+  const relatedReferences = new Set((app.value?.relatedApplications ?? []).map((rel) => rel.reference));
+  const relatedCompleted = items.some(
+    (item) =>
+      item.status === 'completed' &&
+      relatedReferences.has(item.reference) &&
+      !(oldItems ?? []).some((old) => old.id === item.id && old.status === 'completed'),
+  );
+  if (relatedCompleted) {
+    await loadDownloadedReferences();
   }
 });
 
@@ -1562,6 +1617,34 @@ onMounted(async () => {
 
 .relatedLink:hover {
   text-decoration: underline;
+}
+
+.relatedDownload {
+  margin-left: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--color-blue-700);
+  background: #fff;
+  border: 1px solid var(--color-blue-200);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.relatedDownload:hover:not(:disabled) {
+  background: var(--color-blue-50);
+}
+
+.relatedDownload:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.relatedError {
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--color-red-600);
 }
 
 .sectionTitleBorder {
