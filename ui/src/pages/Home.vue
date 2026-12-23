@@ -5,11 +5,12 @@
       <div :class="$style.header">
         <h2 :class="$style.title">Downloaded Applications</h2>
         <div :class="$style.toolbar">
-          <div ref="viewMenuRef" :class="$style.viewGroup">
+          <div v-if="activeApps.length > 0" ref="viewMenuRef" :class="$style.viewGroup">
             <button
+              type="button"
               @click="viewMenuOpen = !viewMenuOpen"
               :aria-expanded="viewMenuOpen"
-              aria-haspopup="true"
+              aria-haspopup="menu"
               title="Display options"
               :class="[ui.btn, ui.btnOutline, $style.viewButton]"
             >
@@ -24,7 +25,7 @@
               </svg>
             </button>
             <div v-if="viewMenuOpen" :class="[$style.menu, $style.viewMenu]" role="menu">
-              <p :class="$style.menuLabel">Display</p>
+              <p :class="$style.menuLabel" role="presentation">Display</p>
               <button
                 type="button"
                 role="menuitemcheckbox"

@@ -291,10 +291,22 @@ export function groupDocuments<T extends { description?: string }>(docs: T[]): D
 // groups and inside them, so the caller's starred-first ordering still decides
 // what leads.
 export function groupRelatedApplications(apps: ApplicationMeta[]): ApplicationMeta[][] {
-  const indexByReference = new Map<string, number>();
+  const indicesByReference = new Map<string, number[]>();
   apps.forEach((app, index) => {
-    indexByReference.set(app.reference.toUpperCase(), index);
+    const key = app.reference.toUpperCase();
+    const indices = indicesByReference.get(key);
+    if (indices) {
+      indices.push(index);
+    } else {
+      indicesByReference.set(key, [index]);
+    }
   });
+
+  // References are only unique within one portal, and the related link never
+  // crosses portals. An application with no recorded authority (legacy layout)
+  // is matched to any authority rather than dropped.
+  const sameAuthority = (a: ApplicationMeta, b: ApplicationMeta) =>
+    !a.authorityId || !b.authorityId || a.authorityId === b.authorityId;
 
   const parent = apps.map((_, index) => index);
   const find = (index: number): number => {
@@ -320,9 +332,11 @@ export function groupRelatedApplications(apps: ApplicationMeta[]): ApplicationMe
 
   apps.forEach((app, index) => {
     for (const related of app.relatedApplications ?? []) {
-      const relatedIndex = indexByReference.get(related.reference.toUpperCase());
-      if (relatedIndex !== undefined) {
-        union(index, relatedIndex);
+      for (const relatedIndex of indicesByReference.get(related.reference.toUpperCase()) ?? []) {
+        const candidate = apps[relatedIndex];
+        if (candidate && sameAuthority(app, candidate)) {
+          union(index, relatedIndex);
+        }
       }
     }
   });
