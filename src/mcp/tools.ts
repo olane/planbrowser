@@ -472,7 +472,7 @@ const searchPlanitSchema = z.object({
     .record(z.string(), z.string())
     .optional()
     .describe(
-      'Optional PlanIt filters, e.g. {"app_type":"Full","app_state":"Undecided","start_date":"2026-01-01","recent":"30"}. Set "search" for keywords, within the radius only, e.g. {"search":"\\"solar panel\\" or photovoltaic"}; double quotes keep a phrase together and or accepts alternatives. A quoted reference returns that application and its condition-discharge and amendment children.',
+      'Optional PlanIt filters, e.g. {"app_type":"Full","app_state":"Undecided","start_date":"2026-01-01","recent":"30"}. Set "search" for keywords, within the radius only, e.g. {"search":"\\"solar panel\\" or photovoltaic"}; double quotes keep a phrase together and or accepts alternatives. A reference returns that application and its condition-discharge and amendment children.',
     ),
   sort: z
     .object({
@@ -684,7 +684,7 @@ export function registerTools(
     {
       title: 'Search PlanIt',
       description:
-        "Search the national PlanIt API for planning applications near a postcode, including ones not downloaded yet. Results are confined to the radius around the postcode, so a search is only as complete as the radius is wide: widen it before concluding an application is absent, and expect nothing from a keyword that only exists further away. Set filters.search to find applications by keyword, which is also how to reach a parent application's children: a quoted reference returns that application and its condition-discharge and amendment cases, which the council portal links child to parent only. Pass a result's reference to download_application, and its authority as the authority argument.",
+        "Search the national PlanIt API for planning applications near a postcode, including ones not downloaded yet. Results are confined to the radius around the postcode, so a search is only as complete as the radius is wide: widen it before concluding an application is absent, and expect nothing from a keyword that only exists further away. Set filters.search to find applications by keyword, which is also how to reach a parent application's children: a reference returns that application and its condition-discharge and amendment cases, which the council portal links child to parent only. Pass a result's reference to download_application, and its authority as the authority argument.",
       inputSchema: searchPlanitSchema,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
