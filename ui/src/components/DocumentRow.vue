@@ -21,8 +21,7 @@
         >
       </p>
       <p v-if="snippet" :class="$style.snippet">
-        …{{ snippet.before }}<mark :class="$style.mark">{{ snippet.match }}</mark
-        >{{ snippet.after }}…
+        …{{ snippet.before }}<mark :class="$style.mark">{{ snippet.match }}</mark>{{ snippet.after }}…
       </p>
       <div v-if="doc.replaces && doc.replaces.length > 0" :class="$style.replaces">
         Replaces:
