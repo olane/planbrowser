@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Prepare a fresh Amp orb to build, test, and run planbrowser.
+#
+# Setup stays local: it installs packages and a browser but never calls the
+# PlanIt API or an Idox planning portal, so many orbs never add load on those
+# services. The test suite stubs its fetches for the same reason.
+# Do not add live scrapes, searches, or `npm run samples` here.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+step() { printf '\n== %s\n' "$1"; }
+
+step "Node.js"
+node -e '
+  const [major] = process.versions.node.split(".").map(Number);
+  if (major < 20) {
+    console.error(`Node ${process.versions.node} is too old: planbrowser needs Node >= 20`);
+    process.exit(1);
+  }
+  console.log(`Node ${process.versions.node}`);
+'
+
+# npm records the installed tree in node_modules/.package-lock.json, so a warm
+# snapshot can skip the install unless the lockfile changed.
+install_deps() {
+  local dir="$1"
+  local marker="$dir/node_modules/.package-lock.json"
+  if [ -f "$marker" ] && [ "$marker" -nt "$dir/package-lock.json" ]; then
+    echo "$dir: dependencies already installed"
+    return
+  fi
+  echo "$dir: npm ci"
+  ( cd "$dir" && npm ci --no-audit --no-fund )
+}
+
+step "Dependencies"
+install_deps .
+install_deps ui
+
+step "Playwright Chromium"
+if compgen -G "$HOME/.cache/ms-playwright/chromium-*" > /dev/null; then
+  echo "chromium already installed"
+else
+  npx playwright install chromium
+fi
+
+step "Downloads directory"
+mkdir -p downloads
+
+step "Done"

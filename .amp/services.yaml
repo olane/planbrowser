@@ -1,0 +1,10 @@
+services:
+  api:
+    command: npm run build && node dist/server.js
+    port: 3000
+    health: /api/applications
+  web:
+    command: npm run dev --prefix ui -- --host 0.0.0.0 --port "$PORT"
+    portal:
+      title: planbrowser
+      description: Vite dev server; /api is proxied to the api service on port 3000.
