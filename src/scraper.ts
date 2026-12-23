@@ -800,15 +800,6 @@ export async function downloadApplication(
       meta.importantDates = dates;
     }
 
-    const relatedTab = tabLinks.find((t) => t.text.includes('Related Cases'));
-    if (relatedTab) {
-      onProgress?.('Fetching related applications');
-      const related = await scrapeRelatedApplications(page, relatedTab.href, authority.baseUrl);
-      if (related.length > 0) {
-        meta.relatedApplications = related;
-      }
-    }
-
     const location = await scrapeLocation(page, meta.reference, authority);
     if (location) {
       meta.location = location;
@@ -880,6 +871,18 @@ export async function downloadApplication(
     // The downloaded metadata now supersedes any list-only read of this pack.
     clearInventory(reference, authority.id);
     throwIfAborted();
+
+    // Related cases last: the read navigates away from the application page, and
+    // a failed navigation must not be able to strand the document scrape above.
+    const relatedTab = tabLinks.find((t) => t.text.includes('Related Cases'));
+    if (relatedTab) {
+      onProgress?.('Fetching related applications');
+      const related = await scrapeRelatedApplications(page, relatedTab.href, authority.baseUrl);
+      if (related.length > 0) {
+        meta.relatedApplications = related;
+        persist();
+      }
+    }
 
     const { changes, message, newDocuments } = diffMeta(previous, meta);
     if (!previous || changes.length > 0) {
