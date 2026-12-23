@@ -11,7 +11,32 @@ import {
   multipartUnit,
   groupDocuments,
   highlightSegments,
+  groupRelatedApplications,
 } from './utils';
+import type { ApplicationMeta } from '../../src/types.js';
+
+function application(reference: string, related: string[] = []): ApplicationMeta {
+  return {
+    reference,
+    address: '',
+    description: '',
+    status: 'Decided',
+    dates: {},
+    documents: [],
+    hasComments: false,
+    scrapedAt: '2026-01-01T00:00:00.000Z',
+    ...(related.length
+      ? {
+          relatedApplications: related.map((ref) => ({
+            reference: ref,
+            description: '',
+            status: 'Decided',
+            portalUrl: '',
+          })),
+        }
+      : {}),
+  };
+}
 
 const NOW = new Date('2026-01-15T12:00:00.000Z');
 
@@ -331,6 +356,41 @@ describe('groupDocuments', () => {
   it('does not merge a superseded name with an unrelated one', () => {
     const docs = [doc('SUPERSEDED TREE SURVEY'), doc('TREE SURVEY AND AIA')];
     expect(groupDocuments(docs).every((e) => e.kind === 'doc')).toBe(true);
+  });
+});
+
+describe('groupRelatedApplications', () => {
+  it('groups two applications when either side lists the other', () => {
+    const a = application('A/1', ['B/1']);
+    const b = application('B/1');
+    const c = application('C/1');
+    expect(groupRelatedApplications([a, b, c])).toEqual([[a, b], [c]]);
+  });
+
+  it('groups when only the later application lists the earlier one', () => {
+    const parent = application('21/05434/REM');
+    const child = application('21/05434/COND29', ['21/05434/REM']);
+    expect(groupRelatedApplications([parent, child])).toEqual([[parent, child]]);
+  });
+
+  it('keeps a chain in one group', () => {
+    const outline = application('07/0003/OUT');
+    const reserved = application('21/05434/REM', ['07/0003/OUT']);
+    const condition = application('21/05434/COND29', ['21/05434/REM']);
+    expect(groupRelatedApplications([condition, outline, reserved])).toEqual([[condition, outline, reserved]]);
+  });
+
+  it('leaves unrelated applications separate and preserves input order', () => {
+    const c = application('C/1');
+    const a = application('A/1', ['B/1']);
+    const b = application('B/1');
+    const d = application('D/1');
+    expect(groupRelatedApplications([c, a, b, d])).toEqual([[c], [a, b], [d]]);
+  });
+
+  it('does not group a related reference that is not in the list', () => {
+    const a = application('A/1', ['X/1']);
+    expect(groupRelatedApplications([a])).toEqual([[a]]);
   });
 });
 
