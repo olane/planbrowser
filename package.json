@@ -30,6 +30,7 @@
     "insights:labels": "npm run build && node scripts/insights-labels.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@napi-rs/canvas": "^1.0.9",
     "adm-zip": "^0.6.0",
     "cheerio": "^1.2.0",
@@ -38,7 +39,8 @@
     "mammoth": "^1.12.2",
     "playwright": "^1.62.1",
     "proj4": "^2.21.0",
-    "unpdf": "^3.1.0"
+    "unpdf": "^3.1.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.8",

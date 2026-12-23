@@ -20,13 +20,14 @@ export function resolveAuthorityId(raw: unknown): string | undefined {
 
 insightsRouter.get('/api/applications/:ref/insights', (req, res) => {
   const authorityId = resolveAuthorityId(req.query.authority);
-  const state = getInsightsState(req.params.ref, authorityId);
+  const refresh = req.query.refresh !== '0';
+  const state = getInsightsState(req.params.ref, authorityId, { refresh });
   if (!state) {
     res.status(404).json({ error: 'Application not found' });
     return;
   }
   if (state.status === 'ready' && state.insights) {
-    res.json({ status: 'ready', insights: state.insights });
+    res.json({ status: 'ready', insights: state.insights, ...(state.stale ? { stale: true } : {}) });
     return;
   }
   if (state.status === 'error') {

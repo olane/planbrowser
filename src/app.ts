@@ -13,6 +13,7 @@ import { selectSyncApps } from './decision.js';
 import { documentSearchRouter } from './search/routes.js';
 import { insightsRouter } from './insights/routes.js';
 import { reviewRouter } from './insights/routes.review.js';
+import { createMcpRouter } from './mcp/http.js';
 import { listSavedSearches, getSavedSearch, saveSearch, deleteSavedSearch, recordSearchRun } from './savedSearches.js';
 import { normalizeRadius } from './radius.js';
 import type { SearchFilters, SortSpec, ApplicationFlags, DocumentFlags, QueueItem, ApplicationMeta } from './types.js';
@@ -55,6 +56,10 @@ export function createApp(): express.Express {
   const app = express();
   app.use(cors());
   app.use(express.json());
+
+  // Tools call this server's own loopback API, so the running process stays the
+  // single owner of downloads and scans.
+  app.use(createMcpRouter({ token: process.env.PLANBROWSER_TOKEN }));
 
   app.get('/api/search', async (req, res) => {
     try {

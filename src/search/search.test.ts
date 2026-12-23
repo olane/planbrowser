@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { searchApplicationDocuments } from './search.js';
+import { readDocumentText } from './text.js';
 import { extractDocumentText } from './extract.js';
 import { saveApplicationMeta } from '../storage.js';
 import type { ApplicationMeta } from '../types.js';
@@ -186,5 +187,74 @@ describe('searchApplicationDocuments', () => {
     );
     expect(cache.documents['Missing.pdf']).toBeUndefined();
     expect(cache.documents['Letter.doc'].text).toBe('');
+  });
+});
+
+describe('readDocumentText', () => {
+  function setupStatement(text: string): { dir: string; doc: ApplicationMeta['documents'][number] } {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: 'Statement.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Reports',
+        description: 'Statement',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', 'Statement.pdf', minimalPdf(text));
+    return { dir: path.join(tmpDir, 'cambridge', '24-00123-FUL'), doc: app.documents[0]! };
+  }
+
+  it('returns the requested window, the total length and the next offset', async () => {
+    const { dir, doc } = setupStatement('The proposal includes twelve cycle parking spaces');
+
+    const full = await readDocumentText(dir, doc, 0, 1000);
+    expect(full?.text).toBe('The proposal includes twelve cycle parking spaces');
+
+    const first = await readDocumentText(dir, doc, 0, 12);
+    expect(first).toEqual({
+      text: 'The proposal',
+      total: full!.total,
+      offset: 0,
+      limit: 12,
+      nextOffset: 12,
+    });
+
+    // Asymmetric window: an off-by-one in either bound shows up here.
+    const second = await readDocumentText(dir, doc, 12, 10);
+    expect(second).toEqual({
+      text: ' includes ',
+      total: full!.total,
+      offset: 12,
+      limit: 10,
+      nextOffset: 22,
+    });
+  });
+
+  it('clamps an offset past the end and omits nextOffset', async () => {
+    const { dir, doc } = setupStatement('short statement');
+    const total = 15;
+
+    const window = await readDocumentText(dir, doc, total + 5, 10);
+    expect(window).toEqual({ text: '', total, offset: total, limit: 10 });
+  });
+
+  it('returns null when the document file is absent', async () => {
+    const { dir, doc } = setupStatement('present');
+    await expect(readDocumentText(dir, { ...doc, localFilename: 'Gone.pdf' }, 0, 10)).resolves.toBeNull();
+  });
+
+  it('writes the shared search cache, so a later search needs no re-extraction', async () => {
+    const { dir, doc } = setupStatement('The proposal includes twelve cycle parking spaces');
+
+    await readDocumentText(dir, doc, 0, 10);
+    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'search-text.json'), 'utf-8'));
+    expect(cache.documents['Statement.pdf'].text).toBe('The proposal includes twelve cycle parking spaces');
+
+    // "twelve" sits beyond the window that was read, proving the whole document
+    // was cached rather than just the slice.
+    const hits = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'twelve');
+    expect(hits.map((hit) => hit.localFilename)).toEqual(['Statement.pdf']);
   });
 });

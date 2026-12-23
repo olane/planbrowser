@@ -12,6 +12,14 @@ interface InsightsState {
   // Live counters for an in-flight run, so the UI can show real progress.
   progress?: InsightsProgress;
   error?: string;
+  // A cached result that no longer matches the documents or strategy.
+  stale?: boolean;
+}
+
+export interface InsightsStateOptions {
+  // False returns a stale cache as-is instead of starting a refresh; the UI
+  // passes true and keeps its automatic refresh.
+  refresh?: boolean;
 }
 
 // Queue a generation. The queue deduplicates by reference, so a request while a
@@ -27,7 +35,11 @@ export function startInsights(reference: string, authorityId?: string, opts: Gen
 // fresh. A stale cache (documents changed on sync, or a strategy bump) is
 // refreshed in the background so the viewer reflects the sync without the user
 // having to regenerate manually. A missing cache is left for the user to start.
-export function getInsightsState(reference: string, authorityId?: string): InsightsState | null {
+export function getInsightsState(
+  reference: string,
+  authorityId?: string,
+  options: InsightsStateOptions = {},
+): InsightsState | null {
   const resolved = resolveApplicationMeta(reference, authorityId);
   if (!resolved) {
     return null;
@@ -63,10 +75,13 @@ export function getInsightsState(reference: string, authorityId?: string): Insig
   // starts one again. Serve the existing cache (possibly stale) rather than
   // immediately restarting the scan the user just cancelled.
   if (insightsQueue.isSuppressed(reference)) {
-    return cached ? { status: 'ready', insights: cached } : { status: 'none' };
+    return cached ? { status: 'ready', insights: cached, stale: true } : { status: 'none' };
   }
 
   if (cached) {
+    if (options.refresh === false) {
+      return { status: 'ready', insights: cached, stale: true };
+    }
     // Preserve the depth of the cached result on an automatic refresh.
     startInsights(reference, authorityId, { force: false, deep: cached.depth === 'deep' });
     return { status: 'running', insights: cached };

@@ -20,6 +20,7 @@ A tool to search for and download documents for Cambridgeshire planning applicat
 - **Activity feed** showing what changed each time a synced application was re-scraped (new documents, status changes, new comments, etc.)
 - **Saved searches** on the search page: save a postcode/radius/filter combination and re-run it later. Each saved search remembers when it was last run and which applications that run returned, so freshly-appeared results are highlighted as new.
 - **Application insights** (beta, last tab): a deterministic, on-demand summary of what's proposed — key points, extracted metrics (dwellings, storeys, floorspace, …) and neighbour comment sentiment — alongside a gallery of the most relevant images, plans, elevations, sections and renders found inside the application's documents. Generation is cached per application; scans run through a serial queue (visible on the Queue page) with live, accurate progress; see [docs/insights.md](docs/insights.md).
+- **Ask an LLM about your applications** through an MCP server, so Claude, Cursor or any MCP client can search your library, read document text and comments, and fetch insights using its own API key. See [docs/mcp.md](docs/mcp.md).
 
 ## Requirements
 
@@ -42,6 +43,16 @@ To run the parts separately:
 npm run server   # build + run the API server on port 3000
 npm run ui       # Vite dev server
 ```
+
+## Ask an LLM (MCP)
+
+The server exposes an MCP endpoint at `/mcp` on the same port as the UI, so an MCP client can search your library, read documents and comments, and fetch insights with its own model and API key. PlanBrowser stores no key and makes no model calls.
+
+```bash
+claude mcp add --transport http planbrowser http://localhost:3000/mcp
+```
+
+Claude Desktop needs the stdio bridge (`node dist/mcp/cli.js`). The desktop app serves MCP at `http://127.0.0.1:3923/mcp` while it is open. Setup for both, the tool list and the limits are in [docs/mcp.md](docs/mcp.md).
 
 ## Docker
 
@@ -176,7 +187,8 @@ To smoke-test the desktop build locally before tagging, run `npm run electron:di
 | PATCH  | `/api/documents`         | Set `starred`/`note` on a document (body: `reference`, `filename`, optional `authority`, `starred`, `note`) |
 | GET    | `/api/applications/:ref` | Get metadata for a single application (optional `?authority=` to disambiguate) |
 | GET    | `/api/applications/:ref/documents/search` | Search one application's documents by content (`?q=` query, optional `?authority=`). Returns matching documents with a highlighted context snippet |
-| GET    | `/api/applications/:ref/insights` | Get cached insights (summary + most relevant images/plans/renders), or `{ status: 'none' \| 'running' }` with live progress |
+| GET    | `/api/applications/:ref/documents/:filename/text` | Read a document's extracted text in windows (`?offset=`, `?limit=`, optional `?authority=`) |
+| GET    | `/api/applications/:ref/insights` | Get cached insights (summary + most relevant images/plans/renders), or `{ status: 'none' \| 'running' }` with live progress. `?refresh=0` returns a stale cache instead of starting a refresh |
 | POST   | `/api/applications/:ref/insights` | Queue an insights scan; poll the GET above until `status: 'ready'` (optional `authority` in body, `deep: true` for a deep scan) |
 | GET    | `/api/insights/queue`  | List insights scans (pending, running, finished) with live progress |
 | POST   | `/api/insights/queue/clear` | Remove finished insights scans              |

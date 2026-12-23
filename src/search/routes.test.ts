@@ -1,0 +1,143 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../app.js';
+import { buildPdf } from '../insights/__fixtures__/pdf.js';
+
+const REF = '26/03198/FUL';
+
+let tmpDir: string;
+let server: Server;
+let baseUrl: string;
+
+function textUrl(filename: string, query = ''): string {
+  return `${baseUrl}/api/applications/${encodeURIComponent(REF)}/documents/${encodeURIComponent(filename)}/text${query ? `?${query}` : ''}`;
+}
+
+beforeAll(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planbrowser-text-'));
+  process.env.DOWNLOADS_DIR = tmpDir;
+
+  const dir = path.join(tmpDir, 'cambridge', '26-03198-FUL');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'Statement.pdf'),
+    buildPdf([
+      {
+        texts: [{ x: 50, y: 500, size: 12, str: 'The proposal includes twelve cycle parking spaces' }],
+      },
+    ]),
+  );
+  fs.writeFileSync(path.join(dir, 'Letter.doc'), Buffer.from('legacy word file'));
+  fs.writeFileSync(
+    path.join(dir, 'metadata.json'),
+    JSON.stringify({
+      reference: REF,
+      authorityId: 'cambridge',
+      address: '1 Mill Road',
+      description: 'Redevelopment to provide 42 dwellings',
+      status: 'Undecided',
+      dates: {},
+      hasComments: false,
+      scrapedAt: '2026-09-01T00:00:00.000Z',
+      documents: [
+        {
+          localFilename: 'Statement.pdf',
+          datePublished: '01 Sep 2026',
+          documentType: 'Reports',
+          description: 'STATEMENT',
+        },
+        {
+          localFilename: 'Letter.doc',
+          datePublished: '01 Sep 2026',
+          documentType: 'Comments',
+          description: 'LEGACY',
+        },
+        {
+          localFilename: 'Missing.pdf',
+          datePublished: '01 Sep 2026',
+          documentType: 'Reports',
+          description: 'GONE',
+        },
+      ],
+    }),
+  );
+
+  const app = createApp();
+  server = await new Promise<Server>((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+  delete process.env.DOWNLOADS_DIR;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('GET /api/applications/:ref/documents/:filename/text', () => {
+  it('returns a window with the total length and the next offset', async () => {
+    const res = await fetch(textUrl('Statement.pdf', 'offset=0&limit=12'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.text).toBe('The proposal');
+    expect(body.offset).toBe(0);
+    expect(body.limit).toBe(12);
+    expect(body.nextOffset).toBe(12);
+    expect(body.textAvailable).toBe(true);
+    expect(body.total).toBeGreaterThan(12);
+    expect(body.documentType).toBe('Reports');
+  });
+
+  it('continues from an offset', async () => {
+    const res = await fetch(textUrl('Statement.pdf', 'offset=12&limit=10'));
+    const body = await res.json();
+    expect(body.text).toBe(' includes ');
+    expect(body.nextOffset).toBe(22);
+  });
+
+  it('reports an unsupported file as having no text', async () => {
+    const res = await fetch(textUrl('Letter.doc'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.text).toBe('');
+    expect(body.total).toBe(0);
+    expect(body.textAvailable).toBe(false);
+  });
+
+  it('rejects a non-numeric or out-of-range limit', async () => {
+    for (const query of ['limit=abc', 'limit=0', 'limit=50001', 'offset=-1']) {
+      const res = await fetch(textUrl('Statement.pdf', query));
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+    }
+  });
+
+  it('does not serve files outside the application directory', async () => {
+    const traversal = await fetch(textUrl('..%2F..%2Fmetadata.json'));
+    expect(traversal.status).toBe(404);
+
+    const unknown = await fetch(textUrl('Other.pdf'));
+    expect(unknown.status).toBe(404);
+  });
+
+  it('reports a listed document whose file is not on disk', async () => {
+    const res = await fetch(textUrl('Missing.pdf'));
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toContain('not on disk');
+  });
+
+  it('returns 404 for an unknown application', async () => {
+    const res = await fetch(
+      `${baseUrl}/api/applications/${encodeURIComponent('99/99999/NOPE')}/documents/${encodeURIComponent('Statement.pdf')}/text`,
+    );
+    expect(res.status).toBe(404);
+  });
+});
