@@ -159,7 +159,7 @@
             <div :class="$style.resultActions">
               <router-link
                 v-if="isDownloaded(res.uid)"
-                :to="`/app/${encodeURIComponent(res.uid)}`"
+                :to="applicationPath(res.uid, downloadedAuthority(res.uid))"
                 :class="$style.viewLink"
               >
                 View
@@ -260,7 +260,7 @@
 </template>
 <script setup lang="ts">
 import { ref, onMounted, computed, useCssModule } from 'vue';
-import { timeAgo, progressText } from '../utils';
+import { applicationPath, timeAgo, progressText } from '../utils';
 import type { PlanItRecord, SearchFilters, SavedSearch, SortField, SortOrder, SortSpec } from '../../../src/types.js';
 import { queueItems, refreshQueue, getQueueStatus } from '../queueStore';
 import { useApplications } from '../composables/useApplications';
@@ -325,6 +325,8 @@ const fetchSavedSearches = async () => {
 // "Download" button and a "View" link.
 const { apps: downloadedApps, fetchApps } = useApplications();
 const isDownloaded = (reference: string) => downloadedApps.value.some((app) => app.reference === reference);
+const downloadedAuthority = (reference: string) =>
+  downloadedApps.value.find((app) => app.reference === reference)?.authorityId;
 
 // Persist the last search's location across visits.
 const LAST_SEARCH_KEY = 'planbrowser.lastSearch';
@@ -598,7 +600,7 @@ const lookupReference = async () => {
   const refValue = directReference.value.trim().toUpperCase();
 
   if (isDownloaded(refValue)) {
-    router.push(`/app/${encodeURIComponent(refValue)}`);
+    router.push(applicationPath(refValue, downloadedAuthority(refValue)));
     return;
   }
 

@@ -21,9 +21,12 @@
             ></path>
           </svg>
         </button>
-        <router-link :to="`/app/${encodeURIComponent(app.reference)}`" :class="$style.appLink" :title="app.reference">{{
-          app.customName || app.reference
-        }}</router-link>
+        <router-link
+          :to="applicationPath(app.reference, app.authorityId)"
+          :class="$style.appLink"
+          :title="app.reference"
+          >{{ app.customName || app.reference }}</router-link
+        >
         <span v-if="app.customName" :class="$style.reference">{{ app.reference }}</span>
         <span v-if="app.archived" :class="$style.archivedBadge">Archived</span>
       </h3>
@@ -100,7 +103,7 @@
 
 <script setup lang="ts">
 import { ref, computed, useCssModule } from 'vue';
-import { timeAgo, statusLabel, statusBadgeTone } from '../utils';
+import { applicationPath, timeAgo, statusLabel, statusBadgeTone } from '../utils';
 import type { ApplicationMeta } from '../../../src/types.js';
 import { DEFAULT_AUTHORITY_ID, authorityName } from '../../../src/authorities.js';
 import { refreshQueue } from '../queueStore';

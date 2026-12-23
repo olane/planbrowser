@@ -12,6 +12,7 @@ import {
   groupDocuments,
   highlightSegments,
   groupRelatedApplications,
+  applicationPath,
 } from './utils';
 import type { ApplicationMeta } from '../../src/types.js';
 
@@ -52,6 +53,16 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('applicationPath', () => {
+  it('omits the authority when it is unknown', () => {
+    expect(applicationPath('21/05434/REM')).toBe('/app/21%2F05434%2FREM');
+  });
+
+  it('adds the encoded authority when it is known', () => {
+    expect(applicationPath('21/05434/REM', 'cambridge')).toBe('/app/21%2F05434%2FREM?authority=cambridge');
+  });
 });
 
 describe('timeAgo', () => {

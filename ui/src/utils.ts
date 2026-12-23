@@ -1,5 +1,13 @@
 import type { ApplicationMeta, InsightsProgress } from '../../src/types.js';
 
+// The viewer route identifies an application by reference, which is only unique
+// within one authority. Include the authority when known so two councils using
+// the same reference open the right application.
+export function applicationPath(reference: string, authorityId?: string): string {
+  const path = `/app/${encodeURIComponent(reference)}`;
+  return authorityId ? `${path}?authority=${encodeURIComponent(authorityId)}` : path;
+}
+
 export function timeAgo(dateStr: string | undefined): string {
   if (!dateStr) {
     return 'Unknown';
