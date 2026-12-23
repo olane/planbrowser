@@ -915,7 +915,10 @@ export async function inspectApplication(
     }));
 
     return {
-      reference: meta.reference,
+      // The requested reference, not the portal's rendering of it: the list is
+      // saved, read and cleared under one key, and the portal only checks the
+      // reference case-insensitively.
+      reference,
       authorityId: authority.id,
       address: meta.address,
       description: meta.description,

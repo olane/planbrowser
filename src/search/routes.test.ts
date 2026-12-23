@@ -210,6 +210,20 @@ describe('GET /api/applications/:ref/documents/:filename/page/:page', () => {
     expect(strip.equals(full)).toBe(false);
   });
 
+  it('keeps the requested width for a crop narrower than the page', async () => {
+    // Rendering at the requested width and then cropping would return 150px here.
+    const res = await fetch(pageUrl('Statement.pdf', '1', 'width=600&crop=0.5,0,0.25,1'));
+    expect(res.status).toBe(200);
+    const png = Buffer.from(await res.arrayBuffer());
+    expect(png.readUInt32BE(16)).toBe(600);
+  });
+
+  it('refuses a crop too narrow to return at the requested width', async () => {
+    const res = await fetch(pageUrl('Statement.pdf', '1', 'width=2400&crop=0,0,0.05,0.05'));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('4000');
+  });
+
   it('only renders PDFs listed in the application', async () => {
     expect((await fetch(pageUrl('Letter.doc', '1'))).status).toBe(400);
     expect((await fetch(pageUrl('Other.pdf', '1'))).status).toBe(404);

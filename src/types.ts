@@ -137,16 +137,16 @@ export interface DocumentSearchHit {
   description: string;
   datePublished: string;
   snippet: DocumentSnippet;
-  // Character offset of the snippet's match in the document's extracted text,
-  // so a reader can start at the hit instead of scanning from the beginning.
+  // Character offset of the snippet's match: in the document's extracted text,
+  // or in the field named by `matchedIn` when the hit is a title match.
   offset: number;
   matches: number;
   // Set when the hit came from a drawing number rather than the literal query
   // (e.g. a citation of "KMC 23006/002" matching a sheet titled "23006/002").
   drawingNumber?: string;
-  // Set when the query matched the document's filename, description or type
-  // rather than its text, so a caller can tell a title match from a content one.
-  matchedIn?: 'filename' | 'description' | 'documentType';
+  // Set when the query matched the document's filename or description rather
+  // than its text, so a caller can tell a title match from a content one.
+  matchedIn?: 'filename' | 'description';
 }
 
 export const SEARCH_FILTER_KEYS = [

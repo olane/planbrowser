@@ -1,5 +1,5 @@
 import { downloadApplication, inspectApplication } from './scraper.js';
-import { saveInventory } from './storage.js';
+import { getApplication, saveInventory } from './storage.js';
 import { DEFAULT_AUTHORITY_ID } from './authorities.js';
 
 import type { QueueItem } from './types.js';
@@ -186,7 +186,12 @@ export class DownloadQueue {
             };
           };
           if (item.listOnly) {
-            saveInventory(await inspectApplication(item.reference, item.authorityId, progress, abort.signal));
+            const inventory = await inspectApplication(item.reference, item.authorityId, progress, abort.signal);
+            // A download of this application may have run while the list was
+            // queued; its metadata supersedes the list, so do not recreate one.
+            if (!getApplication(item.reference, item.authorityId)) {
+              saveInventory(inventory);
+            }
           } else {
             await downloadApplication(item.reference, item.authorityId, progress, abort.signal);
           }

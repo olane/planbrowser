@@ -179,7 +179,7 @@ export interface PageCrop {
 // A crop of a very wide render would still need the whole page rasterised, so the
 // page render is capped and a narrow crop comes back at less than the requested
 // width rather than exhausting memory.
-const MAX_RENDER_WIDTH = 4000;
+export const MAX_RENDER_WIDTH = 4000;
 
 // Render a single page to a PNG at a target pixel width. Uses the pdf.js canvas
 // already available through unpdf plus @napi-rs/canvas. With a crop (fractions of

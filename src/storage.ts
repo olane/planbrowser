@@ -175,15 +175,18 @@ export function saveInventory(inventory: ApplicationInventory): void {
 export function readInventory(reference: string, authorityId?: string): ApplicationInventory | null {
   const candidates: string[] = [];
   if (authorityId) {
+    // A named authority is authoritative: the same reference exists in several
+    // authorities, so falling through to another one's directory would answer
+    // with the wrong application's list.
     candidates.push(getApplicationDir(reference, authorityId));
-  }
-  const safeRef = safeReference(reference);
-  candidates.push(path.join(getDownloadsDir(), safeRef));
-  if (fs.existsSync(getDownloadsDir())) {
-    for (const dir of fs.readdirSync(getDownloadsDir())) {
-      const appDir = path.join(getDownloadsDir(), dir);
-      if (fs.statSync(appDir).isDirectory()) {
-        candidates.push(path.join(appDir, safeRef));
+  } else {
+    const safeRef = safeReference(reference);
+    candidates.push(path.join(getDownloadsDir(), safeRef));
+    if (fs.existsSync(getDownloadsDir())) {
+      for (const entry of fs.readdirSync(getDownloadsDir(), { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidates.push(path.join(getDownloadsDir(), entry.name, safeRef));
+        }
       }
     }
   }

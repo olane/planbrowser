@@ -5,7 +5,7 @@ import { readDocumentText } from './text.js';
 import { startIndexJob } from './indexJob.js';
 import { resolveAuthority } from '../authorities.js';
 import { resolveApplicationMeta } from '../storage.js';
-import { closePdf, isPdf, openPdf, renderPageToPng, type PageCrop } from '../insights/render.js';
+import { MAX_RENDER_WIDTH, closePdf, isPdf, openPdf, renderPageToPng, type PageCrop } from '../insights/render.js';
 
 export const documentSearchRouter = Router();
 
@@ -34,8 +34,6 @@ function resolveAuthorityParam(raw: unknown): string | undefined {
   }
 }
 
-// Null for a value that is present but not a plain integer, so the route can
-// reject it rather than silently guessing.
 // A crop box as fractions of the page: "x,y,width,height". Null for a value that
 // is present but not a usable box, so the route can reject it.
 function cropParam(raw: unknown): PageCrop | null | undefined {
@@ -56,6 +54,8 @@ function cropParam(raw: unknown): PageCrop | null | undefined {
   return { x, y, width, height };
 }
 
+// Null for a value that is present but not a plain integer, so the route can
+// reject it rather than silently guessing.
 function countParam(raw: unknown, fallback: number): number | null {
   if (raw === undefined) {
     return fallback;
@@ -181,6 +181,15 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/page/:page'
   const crop = cropParam(req.query.crop);
   if (crop === null) {
     res.status(400).json({ error: 'crop must be x,y,width,height as fractions of the page, e.g. 0.6,0.8,0.4,0.2' });
+    return;
+  }
+  // A crop keeps its detail by rendering the whole page wider, up to a cap. Past
+  // it the region would come back narrower than asked, so refuse rather than
+  // return something smaller than the caller requested.
+  if (crop && width / crop.width > MAX_RENDER_WIDTH) {
+    res.status(400).json({
+      error: `crop is too narrow to return at ${width}px: the page would have to be rendered ${Math.ceil(width / crop.width)}px wide, over the ${MAX_RENDER_WIDTH}px limit. Use width ${Math.floor(MAX_RENDER_WIDTH * crop.width)} or less, or a wider crop.`,
+    });
     return;
   }
 

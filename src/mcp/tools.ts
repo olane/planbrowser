@@ -354,7 +354,7 @@ async function readDocument(ctx: ToolContext, args: z.infer<typeof readDocumentS
 
 const renderPageSchema = z.object({
   reference: z.string().describe('Application reference.'),
-  filename: z.string().describe('PDF filename exactly as returned by get_application or list_documents.'),
+  filename: z.string().describe('PDF filename exactly as returned by get_application.'),
   page: z.number().int().min(1).default(1).describe('1-based page number.'),
   authority: z.string().optional().describe('Authority id or name.'),
   width: z
@@ -375,7 +375,7 @@ const renderPageSchema = z.object({
     })
     .optional()
     .describe(
-      'Region of the page to return, as fractions from the top left, such as {x: 0.55, y: 0.75, width: 0.45, height: 0.25} for a title block. The region is rendered at the requested width, so a crop can be both small and readable.',
+      'Region of the page to return, as fractions from the top left, such as {x: 0.55, y: 0.75, width: 0.45, height: 0.25} for a title block. The region is rendered at the requested width, so a crop can be both small and readable; the page render is capped, so a crop narrower than a fifth of the page needs a width below 800.',
     ),
 });
 
@@ -582,6 +582,20 @@ function inventoryResult(inventory: ApplicationInventory) {
   };
 }
 
+function queuedResult(item: QueueItem) {
+  return {
+    status: 'queued',
+    item: {
+      id: item.id,
+      reference: item.reference,
+      authority: item.authorityId,
+      status: item.status,
+      progress: item.progress,
+    },
+    note: 'Reading the portal document table takes well under a minute and downloads nothing. Call list_documents again once the read finishes.',
+  };
+}
+
 async function listDocuments(ctx: ToolContext, args: z.infer<typeof listDocumentsSchema>) {
   if (!args.refresh) {
     const data = await ctx.client.get<InventoryResponse>(
@@ -590,6 +604,23 @@ async function listDocuments(ctx: ToolContext, args: z.infer<typeof listDocument
     if (data.status === 'ready' && data.inventory) {
       return inventoryResult(data.inventory);
     }
+
+    // Re-enqueueing would reset an item that already failed or is running, so
+    // report that state instead: a polling model must not start a fresh portal
+    // read on every call, and a failed read must not disappear behind "queued".
+    const queue = await ctx.client.get<QueueItem[]>('/api/queue');
+    const existing = queue.find((item) => item.listOnly === true && item.reference === args.reference);
+    if (existing?.status === 'failed') {
+      return {
+        status: 'failed',
+        reference: args.reference,
+        error: existing.error ?? 'The portal read failed.',
+        hint: 'Call again with refresh: true to read the portal once more.',
+      };
+    }
+    if (existing && (existing.status === 'pending' || existing.status === 'in_progress')) {
+      return queuedResult(existing);
+    }
   }
 
   const queued = await ctx.client.post<{ item: QueueItem; authority: { id: string; name: string } }>('/api/download', {
@@ -597,17 +628,7 @@ async function listDocuments(ctx: ToolContext, args: z.infer<typeof listDocument
     authority: args.authority,
     listOnly: true,
   });
-  return {
-    status: 'queued',
-    item: {
-      id: queued.item.id,
-      reference: queued.item.reference,
-      authority: queued.item.authorityId,
-      status: queued.item.status,
-    },
-    authority: queued.authority,
-    note: 'Reading the portal document table takes well under a minute and downloads nothing. Call list_documents again once get_queue shows this item completed.',
-  };
+  return { ...queuedResult(queued.item), authority: queued.authority };
 }
 
 const downloadApplicationSchema = z.object({

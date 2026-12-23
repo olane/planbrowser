@@ -241,6 +241,43 @@ describe('searchApplicationDocuments', () => {
     expect(hits[1]!.matchedIn).toBe('description');
   });
 
+  it('does not match the date or type that a generated filename is built from', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '13 Jan 2026 - Drawings - SITE PLAN.pdf',
+        datePublished: '13 Jan 2026',
+        documentType: 'Drawings',
+        description: 'SITE PLAN',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', '13 Jan 2026 - Drawings - SITE PLAN.pdf', minimalPdf('Legend and key'));
+
+    // The date and the document type prefix every filename filed that day or
+    // under that type, so matching them would return the whole pack.
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', '2026'))!.hits).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'drawings'))!.hits).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'site plan'))!.hits).toHaveLength(1);
+  });
+
+  it('reports where a title match sits in the field it matched', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: '01 Jan 2026 - Drawings - PRELIMINARY SITE PLAN.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Drawings',
+        description: 'PRELIMINARY SITE PLAN',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'plan'))!;
+    expect(hits[0]!.matchedIn).toBe('description');
+    expect(hits[0]!.offset).toBe('PRELIMINARY SITE '.length);
+  });
+
   it('does not return a stale cache entry for a document that has gone', async () => {
     const app = meta('24/00123/FUL');
     app.documents = [

@@ -132,6 +132,15 @@ function countOccurrences(haystack: string, needle: string, from: number): numbe
   return count;
 }
 
+// A stored filename is "<date> - <type> - <description>.<ext>", so matching the
+// whole thing makes the date and the type match every document filed that day or
+// under that type. Only the description part names this document.
+function filenameTitle(filename: string): string {
+  const stem = filename.replace(/\.[a-z0-9]{1,8}$/i, '');
+  const parts = stem.split(' - ');
+  return parts.length >= 3 ? parts.slice(2).join(' - ') : stem;
+}
+
 // Searches a single application's documents by content. Results are ranked by
 // how often the query appears, and each hit carries the character offset of its
 // snippet so a reader can continue there. A document that does not contain the
@@ -200,8 +209,7 @@ export async function searchApplicationDocuments(
     // sheet is findable by the words the council filed it under.
     const fields: Array<[NonNullable<DocumentSearchHit['matchedIn']>, string]> = [
       ['description', doc.description],
-      ['filename', filename],
-      ['documentType', doc.documentType],
+      ['filename', filenameTitle(filename)],
     ];
     for (const [field, value] of fields) {
       const at = value.toLowerCase().indexOf(needle);
@@ -212,7 +220,7 @@ export async function searchApplicationDocuments(
           hit: {
             ...details,
             snippet: snippetAt(value, at, q.length),
-            offset: 0,
+            offset: at,
             matches: 1,
             matchedIn: field,
           },
