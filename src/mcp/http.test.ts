@@ -72,7 +72,14 @@ beforeAll(async () => {
       dates: {},
       hasComments: false,
       scrapedAt: '2026-09-01T00:00:00.000Z',
-      documents: [],
+      documents: [
+        {
+          localFilename: 'Plan.pdf',
+          datePublished: '01 Sep 2026',
+          documentType: 'Drawings',
+          description: 'SITE PLAN',
+        },
+      ],
     }),
   );
 
@@ -127,6 +134,27 @@ describe('MCP over Streamable HTTP', () => {
 
     await client.close();
     await close(server);
+  });
+
+  it('builds document links from the forwarded host', async () => {
+    const res = await fetch(openUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'X-Forwarded-Host': 'plans.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_application', arguments: { reference: REF } },
+      }),
+    });
+    const body = await res.json();
+    const data = JSON.parse(body.result.content[0].text);
+    expect(data.documents[0].url).toBe('https://plans.example.com/api/documents/cambridge/26-03198-FUL/Plan.pdf');
   });
 
   it('rejects non-POST requests', async () => {

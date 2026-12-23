@@ -73,6 +73,12 @@ beforeAll(async () => {
         documentType: 'Drawings',
         description: 'SITE PLAN',
       },
+      {
+        localFilename: 'Consultee Comments - Camcycle.pdf',
+        datePublished: '05 Sep 2026',
+        documentType: 'Consultee Comments',
+        description: 'CAMCYCLE',
+      },
     ],
   });
   fs.writeFileSync(
@@ -190,10 +196,13 @@ describe('planbrowser MCP tools', () => {
       'download_application',
       'get_application',
       'get_comments',
+      'get_consultees',
       'get_insights',
       'get_queue',
+      'index_documents',
       'list_applications',
       'read_document',
+      'render_page',
       'search_documents',
       'search_planit',
     ]);
@@ -233,10 +242,12 @@ describe('planbrowser MCP tools', () => {
     expect(data.documents.map((doc: { filename: string }) => doc.filename)).toEqual([
       'Transport Statement.pdf',
       'Site Plan.pdf',
+      'Consultee Comments - Camcycle.pdf',
     ]);
+    expect(data.documents[1].url).toBe(`${baseUrl}/api/documents/cambridge/26-03198-FUL/Site%20Plan.pdf`);
     expect(data.location.hasBoundary).toBe(true);
     expect(data.location.polygons).toBeUndefined();
-    expect(data.documentCount).toBe(2);
+    expect(data.documentCount).toBe(3);
   });
 
   it('reads a document in windows', async () => {
@@ -254,16 +265,113 @@ describe('planbrowser MCP tools', () => {
     expect(rest.data.nextOffset).toBeUndefined();
   });
 
-  it('searches document contents and returns snippets', async () => {
+  it('searches document contents and returns snippets, offsets and links', async () => {
     const { data } = await call('search_documents', { reference: REF, query: 'cycle parking' });
     expect(data.hits).toHaveLength(1);
-    expect(data.hits[0].localFilename).toBe('Transport Statement.pdf');
+    expect(data.hits[0].filename).toBe('Transport Statement.pdf');
     expect(data.hits[0].snippet.match).toBe('cycle parking');
+    expect(data.hits[0].matches).toBe(1);
+    expect(data.hits[0].offset).toBe(STATEMENT.indexOf('cycle parking'));
+    expect(data.hits[0].url).toBe(`${baseUrl}/api/documents/cambridge/26-03198-FUL/Transport%20Statement.pdf`);
+    expect(data.extraction).toEqual({ documents: 3, withText: 2, withoutText: 1 });
+  });
+
+  it('opens a document at the first occurrence of a query', async () => {
+    const { data } = await call('read_document', {
+      reference: REF,
+      filename: 'Transport Statement.pdf',
+      query: 'cycle parking',
+      limit: 40,
+    });
+    expect(data.match).toEqual({ offset: STATEMENT.indexOf('cycle parking'), length: 'cycle parking'.length });
+    expect(data.text).toContain('cycle parking');
+
+    const missing = await call('read_document', {
+      reference: REF,
+      filename: 'Transport Statement.pdf',
+      query: 'Camcycle',
+    });
+    expect(missing.data.match).toBeNull();
+    expect(missing.data.hint).toContain('does not occur');
+  });
+
+  it('builds document links from the configured public origin', async () => {
+    const server = createMcpServer(new PlanBrowserClient(baseUrl), { publicUrl: 'plans.example.com' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'planbrowser-origin-test', version: '1.0.0' });
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({ name: 'get_application', arguments: { reference: REF } });
+      const data = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+      expect(data.documents[0].url).toBe(
+        'https://plans.example.com/api/documents/cambridge/26-03198-FUL/Transport%20Statement.pdf',
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('renders a document page as an image with a link to that page', async () => {
+    const result = await mcpClient.callTool({
+      name: 'render_page',
+      arguments: { reference: REF, filename: 'Site Plan.pdf', page: 1 },
+    });
+    const [image, text] = result.content as Array<{ type: string; data?: string; mimeType?: string; text?: string }>;
+    expect(image!.type).toBe('image');
+    expect(image!.mimeType).toBe('image/png');
+    expect(Buffer.from(image!.data!, 'base64').subarray(0, 4).toString('hex')).toBe('89504e47');
+    expect(JSON.parse(text!.text!).url).toBe(`${baseUrl}/api/documents/cambridge/26-03198-FUL/Site%20Plan.pdf#page=1`);
+  });
+
+  it('reports a page that the document does not have', async () => {
+    const result = await mcpClient.callTool({
+      name: 'render_page',
+      arguments: { reference: REF, filename: 'Site Plan.pdf', page: 9 },
+    });
+    expect(result.isError).toBe(true);
+    expect((result.content as Array<{ text: string }>)[0]!.text).toContain('out of range');
+  });
+
+  it('lists consultee responses filed as documents', async () => {
+    const { data } = await call('get_consultees', { reference: REF });
+    expect(data.total).toBe(1);
+    expect(data.consultees).toEqual([
+      {
+        name: 'CAMCYCLE',
+        documents: [
+          {
+            filename: 'Consultee Comments - Camcycle.pdf',
+            documentType: 'Consultee Comments',
+            datePublished: '05 Sep 2026',
+            url: `${baseUrl}/api/documents/cambridge/26-03198-FUL/Consultee%20Comments%20-%20Camcycle.pdf`,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('indexes document text in the background', async () => {
+    const started = await call('index_documents', { reference: REF });
+    expect(['running', 'done']).toContain(started.data.status);
+
+    let status = started.data;
+    for (let attempt = 0; attempt < 100 && status.status === 'running'; attempt++) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+      status = (await call('index_documents', { reference: REF })).data;
+    }
+    expect(status.status).toBe('done');
+    expect(status.extraction).toEqual({ documents: 3, withText: 2, withoutText: 1 });
   });
 
   it('filters comments by stance', async () => {
     const all = await call('get_comments', { reference: REF });
     expect(all.data.total).toBe(2);
+    expect(all.data.consulteeDocuments).toBe(1);
+    expect(all.data.hint).toContain('get_consultees');
 
     const objections = await call('get_comments', { reference: REF, stance: 'object' });
     expect(objections.data.comments).toEqual([

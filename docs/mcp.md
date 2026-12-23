@@ -2,21 +2,104 @@
 
 PlanBrowser can expose your downloaded applications to an MCP client such as Claude Desktop, Claude Code, Cursor or any other MCP-capable assistant. The client's model does the reasoning with its own API key. PlanBrowser stores no key and makes no model calls.
 
-The tools read the same data the UI shows: application metadata, neighbour comments, document text and cached insights. `download_application` is the only tool that changes anything.
+The tools read the same data the UI shows: application metadata, neighbour comments, document text and cached insights. `download_application` fetches an application and `index_documents` warms the text cache; everything else only reads.
 
 ## Tools
 
 | Tool | Use |
 | --- | --- |
 | `list_applications` | Find downloaded applications by reference, address, description or status, filtered by starred or archive state. |
-| `get_application` | Full details for one application, including every document filename and the authority id. |
-| `get_comments` | Neighbour comments, with each comment's stance. |
-| `search_documents` | Search one application's documents by content and get matching documents with a snippet. |
-| `read_document` | Read a document's extracted text in windows. |
-| `get_insights` | Cached deterministic summary, extracted metrics and the most relevant plans, elevations and renders. |
+| `get_application` | Full details for one application, including every document with a URL, and the authority id. |
+| `get_comments` | Neighbour comments, with each comment's stance. Says when consultee responses exist as documents. |
+| `get_consultees` | Statutory consultee responses filed as documents, grouped by consultee, with a URL for each. |
+| `search_documents` | Search one application's documents by content and get matching documents with a snippet, the character offset of the match and a URL. Also matches drawing numbers. |
+| `read_document` | Read a document's extracted text in windows, or open it at the first occurrence of a query. |
+| `render_page` | Return one page of a PDF as an image, so a drawing can be shown rather than described. |
+| `index_documents` | Extract every document's text in the background, so a later search is instant. |
+| `get_insights` | Cached deterministic summary, extracted metrics and the most relevant plans, elevations and renders, each with a link to its page. |
 | `search_planit` | Find applications near a postcode on the national PlanIt API, including ones not downloaded yet. |
 | `download_application` | Queue an application for download from its council portal. |
 | `get_queue` | Check download progress and errors. |
+
+## Document links and rendering
+
+Every document comes back with an absolute `url` that serves the PDF, and appending `#page=N` opens it at that page. Links are built against the origin the MCP client used, so they work whether the server is reached on loopback, a Docker port or a domain. Behind a reverse proxy that sets `X-Forwarded-Host` and `X-Forwarded-Proto`, those are used; set `PLANBROWSER_PUBLIC_URL` to override the origin.
+
+`render_page` is the companion to `get_insights`: insights name the document and page that hold a plan, elevation or render, and `render_page` returns that page as a PNG image plus the same page's link. It renders any PDF page, not only the ones insights picked.
+
+## Response shapes
+
+Results are JSON in a single text block, except `render_page`, which returns an image block followed by a text block with the page's metadata.
+
+`get_application` (documents abbreviated to one entry):
+
+```json
+{
+  "reference": "24/04575/FUL",
+  "authority": "cambridge",
+  "status": "Undecided",
+  "portalUrl": "https://...",
+  "documentCount": 360,
+  "documents": [
+    {
+      "filename": "23 Sep 2026 - Drawings - 25022-KMC-HGN-XX-DR-CH-0101.pdf",
+      "documentType": "Drawings",
+      "description": "PROPOSED ACCESS",
+      "datePublished": "23 Sep 2026",
+      "starred": false,
+      "url": "https://plans.example.com/api/documents/cambridge/24-04575-FUL/23%20Sep%202026%20-%20..."
+    }
+  ]
+}
+```
+
+`search_documents`:
+
+```json
+{
+  "total": 1,
+  "returned": 1,
+  "hits": [
+    {
+      "filename": "Camcycle response.pdf",
+      "documentType": "Consultee Comments",
+      "description": "CAMCYCLE",
+      "datePublished": "12 Nov 2026",
+      "matches": 4,
+      "offset": 88214,
+      "snippet": { "before": "…", "match": "cycle lane", "after": "…" },
+      "url": "https://plans.example.com/api/documents/..."
+    }
+  ],
+  "extraction": { "documents": 360, "withText": 341, "withoutText": 19 }
+}
+```
+
+A hit found by drawing number also carries `drawingNumber` (for example `"23006/002 Rev B"`), and `snippet.match` is the number as it appears in the document.
+
+`read_document` returns `{ filename, text, total, offset, limit, nextOffset?, match?, textAvailable }`. With `query`, `match` is `{ offset, length }` and the window starts shortly before it, or `null` when the document does not contain the query.
+
+`get_comments` returns `{ total, returned, offset, comments: [{ address, stance, date, text }] }`, plus `consulteeDocuments` and a `hint` when consultee responses exist as documents.
+
+`get_consultees`:
+
+```json
+{
+  "total": 3,
+  "consultees": [
+    {
+      "name": "CAMCYCLE",
+      "documents": [
+        { "filename": "Camcycle response.pdf", "documentType": "Consultee Comments", "datePublished": "12 Nov 2026", "url": "https://..." }
+      ]
+    }
+  ]
+}
+```
+
+`get_insights` returns `status`, `generatedAt`, `summary` (`headline`, `points`, `metrics`), `comments` (tally), `coverage`, and `images` with `kind`, `label`, `page`, `filename`, `score`, `url` (the document at that page) and `imageUrl` (the thumbnail).
+
+`index_documents` returns `{ status, progress, extraction? }` where status is `running`, `done` or `error`, and `progress` is `{ done, total, current? }`. Call it again to poll; once the pass has finished it returns `done` while the text cache is unchanged.
 
 ## Connect
 
@@ -94,10 +177,14 @@ claude mcp add --transport http planbrowser https://plans.example.com/mcp \
 
 MCP OAuth is not implemented. For an instance reachable from the internet, keep it behind a VPN or a reverse proxy with its own auth.
 
+`PLANBROWSER_TOKEN` protects `/mcp` only. The API, the web UI and the document files under `/api/documents/...` stay open, and the API sends `Access-Control-Allow-Origin: *`, so anyone who can reach the host can download every document in the library. Treat the token as protection for the tools, not for the files.
+
 ## What to expect
 
-- Text extraction is lazy. The first content search or read on an application parses every document, which can take a minute on a large application. Later calls are instant.
-- `read_document` returns 20,000 characters by default and caps at 50,000. Follow `nextOffset` to continue.
+- Text extraction is lazy. The first content search or read on an application parses every document, which can take a minute on a large application. Later calls are instant. `index_documents` starts that pass in the background and reports progress, so an agent can come back rather than wait on a silent request.
+- `search_documents` reports how much of the pack has readable text (`extraction`). Scanned (image-only) PDFs and legacy `.doc` files have none; `render_page` shows their pages.
+- `read_document` returns 20,000 characters by default and caps at 50,000. Follow `nextOffset` to continue, or pass `query` to open the window at the first occurrence.
+- A query that matches no literal text is tried as a drawing number: spacing, case, hyphens and a `Rev B` suffix are ignored, so a consultee's citation of "KMC 23006/002" finds the sheet titled "23006/002".
 - Text is available for PDF and `.docx`. Scanned (image-only) PDFs and legacy `.doc` files return no text.
 - `get_insights` reads the cached result and never starts a scan. A stale cache comes back with `stale: true`; generate fresh insights in the Insights tab.
 - Full-text search is per application. Ask for `search_documents` on each application you care about.

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { generateInsights, isCurrent, rankDocuments, STRATEGY } from './generate.js';
 import { getInsightsState, startInsights } from './jobs.js';
+import { buildPdf } from './__fixtures__/pdf.js';
 import type { ApplicationInsights, ApplicationMeta, DocumentMeta, InsightsProgress } from '../types.js';
 
 const REFERENCE = '24/00001/FUL';
@@ -40,6 +41,38 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.DOWNLOADS_DIR;
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('generateInsights summary metrics', () => {
+  it('reads figures from the documents when the description omits them', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'Design and Access Statement.pdf'),
+      buildPdf([
+        {
+          texts: [
+            { x: 50, y: 400, size: 12, str: 'The development provides 4500 sqm of floorspace' },
+            { x: 50, y: 380, size: 12, str: 'with 40 cycle parking spaces and 6 car parking spaces' },
+          ],
+        },
+      ]),
+    );
+    const metaPath = path.join(dir, 'metadata.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as ApplicationMeta;
+    meta.documents.push({
+      localFilename: 'Design and Access Statement.pdf',
+      datePublished: '01 Jan 2026',
+      documentType: 'Design and Access Statement',
+      description: 'DESIGN AND ACCESS STATEMENT',
+    });
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+
+    const insights = await generateInsights(REFERENCE, undefined, { force: true });
+    expect(insights?.summary.metrics['Floorspace']).toBe('4500 m²');
+    expect(insights?.summary.metrics['Cycle parking']).toBe('40');
+    expect(insights?.summary.metrics['Parking']).toBe('6 spaces');
+    // The description still wins where it states a figure.
+    expect(insights?.summary.metrics['Storeys']).toBe('2');
+  });
 });
 
 describe('generateInsights caching', () => {

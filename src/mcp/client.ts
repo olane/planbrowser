@@ -16,7 +16,14 @@ export class PlanBrowserClient {
     return this.request<T>('POST', path, body);
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Binary responses (a rendered document page) for tools that return images
+  // rather than JSON.
+  async getBinary(path: string): Promise<Buffer> {
+    const res = await this.send('GET', path);
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  private async send(method: string, path: string, body?: unknown): Promise<Response> {
     let res: Response;
     try {
       res = await fetch(new URL(path, this.baseUrl), {
@@ -36,6 +43,11 @@ export class PlanBrowserClient {
     if (!res.ok) {
       throw new Error(`PlanBrowser API returned ${res.status} for ${path}: ${await errorMessage(res)}`);
     }
+    return res;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.send(method, path, body);
     return (await res.json()) as T;
   }
 }

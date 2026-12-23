@@ -14,9 +14,9 @@ import { classifyPage } from './classify.js';
 import { selectImages, type SelectionResult } from './select.js';
 import { KIND_ORDER } from './kinds.js';
 import { selectDocumentPages, LARGE_IMAGE_AREA, type ScannedPage } from './pages.js';
-import { pageTitleScore } from './title.js';
+import { pageTitleScore, type PageLine } from './title.js';
 import { insightsLog } from './log.js';
-import { buildSummary, tallyComments } from './summary.js';
+import { buildSummary, extractMetrics, tallyComments } from './summary.js';
 import { isPdf, type PageScan } from './render.js';
 import { FeatureStore, type DocumentHandle } from './features.js';
 import { INSIGHTS_VERSION, assetPath, pruneAssets, readInsights, writeInsights } from './cache.js';
@@ -27,7 +27,7 @@ import { INSIGHTS_VERSION, assetPath, pruneAssets, readInsights, writeInsights }
 
 // Bump when interpretation changes (classify/select/page choice); cached
 // insights then refresh in the background, reusing all cached page facts.
-export const STRATEGY = { id: 'heuristic', version: 14 };
+export const STRATEGY = { id: 'heuristic', version: 15 };
 
 export const THUMB_WIDTH = 1400;
 
@@ -207,7 +207,9 @@ function planDocuments(
       return false;
     }
     const { frontPages } = documentRole(profile);
-    return frontPages || Boolean(profile.visualName);
+    // The Design & Access Statement is opened even when its name suggests no
+    // visual: its figures are the ones the summary reports.
+    return frontPages || Boolean(profile.visualName) || profile.designAndAccess;
   });
 }
 
@@ -258,6 +260,7 @@ interface Analysis {
   counters: RunCounters;
   candidates: InsightImage[];
   interpreted: InsightPage[];
+  metricText: MetricText;
   signal: AbortSignal | undefined;
   trace: ((entry: PageTrace) => void) | undefined;
   // Record how far through the current document's chosen pages we are.
@@ -266,6 +269,31 @@ interface Analysis {
   report: () => void;
   // Publish a throttled partial snapshot (no-op when no sink is configured).
   snapshot: () => void;
+}
+
+// Figures such as floorspace, height and cycle parking live in the statements,
+// not in the application description, so metrics are also read from the text of
+// the documents the scan opens. Bounded so a long statement cannot dominate the
+// run's memory.
+const METRIC_TEXT_CHARS = 120_000;
+const METRIC_DOC_CHARS = 20_000;
+
+interface MetricText {
+  chunks: string[];
+  chars: number;
+}
+
+function addMetricText(metricText: MetricText, lines: PageLine[][]): void {
+  if (metricText.chars >= METRIC_TEXT_CHARS) {
+    return;
+  }
+  const text = lines
+    .flat()
+    .map((line) => line.str)
+    .join(' ')
+    .slice(0, METRIC_DOC_CHARS);
+  metricText.chunks.push(text);
+  metricText.chars += text.length;
 }
 
 function takePrescanBudget(counters: RunCounters, budget: Budget): boolean {
@@ -295,6 +323,7 @@ async function analyseDocument(doc: DocumentMeta, profile: DocumentProfile, run:
       return;
     }
     counters.documentsAnalysed++;
+    addMetricText(run.metricText, lines);
 
     // Known drawing/photo documents put their visual on their titled pages;
     // everything else is scanned for large embedded images so a render buried
@@ -430,6 +459,7 @@ export async function generateInsights(
   // here (rather than on `run`) so the snapshot closure below can read them.
   const candidates: InsightImage[] = [];
   const interpreted: InsightPage[] = [];
+  const metricText: MetricText = { chunks: [], chars: 0 };
 
   const summary = buildSummary(meta, docs);
   const comments = tallyComments(readComments(dir));
@@ -512,6 +542,7 @@ export async function generateInsights(
     counters,
     candidates,
     interpreted,
+    metricText,
     signal: opts.signal,
     trace: opts.trace,
     setPage: (page, total) => {
@@ -548,6 +579,10 @@ export async function generateInsights(
     currentDocumentPages = undefined;
     report();
   }
+
+  // The description often omits floorspace and parking entirely; keep what it
+  // does state and fill the rest from the documents.
+  summary.metrics = { ...extractMetrics(metricText.chunks.join(' ')), ...summary.metrics };
 
   phase = 'finalising';
   report();

@@ -5,6 +5,7 @@ import type {
   ApplicationInsights,
   ApplicationMeta,
   Comment,
+  DocumentMeta,
   DocumentSearchHit,
   InsightsProgress,
   PlanItRecord,
@@ -12,7 +13,9 @@ import type {
   QueueItem,
 } from '../types.js';
 import { DEFAULT_AUTHORITY_ID } from '../authorities.js';
-import { safeReference } from '../refs.js';
+import { documentPath, safeReference } from '../refs.js';
+import type { DocumentExtraction } from '../search/search.js';
+import type { DocumentIndexJob } from '../search/indexJob.js';
 import type { PlanBrowserClient } from './client.js';
 
 function jsonResult(value: unknown): CallToolResult {
@@ -21,12 +24,27 @@ function jsonResult(value: unknown): CallToolResult {
 
 // Tool failures are reported as tool results rather than protocol errors, so the
 // model can read the message and adjust (wrong reference, server not running).
-async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
+async function respond(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
-    return jsonResult(await fn());
+    return await fn();
   } catch (err) {
     return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
   }
+}
+
+function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
+  return respond(async () => jsonResult(await fn()));
+}
+
+// The origin document links are built against: the one the client used, so the
+// user can open a link from their own browser.
+interface ToolContext {
+  client: PlanBrowserClient;
+  publicUrl: string;
+}
+
+function documentUrl(ctx: ToolContext, authorityId: string | undefined, reference: string, filename: string): string {
+  return new URL(documentPath(authorityId, reference, filename), ctx.publicUrl).toString();
 }
 
 function applicationPath(
@@ -78,8 +96,8 @@ const listApplicationsSchema = z.object({
   limit: z.number().int().min(1).max(200).default(50).describe('Maximum applications to return.'),
 });
 
-async function listApplications(client: PlanBrowserClient, args: z.infer<typeof listApplicationsSchema>) {
-  const apps = await client.get<ApplicationMeta[]>('/api/applications');
+async function listApplications(ctx: ToolContext, args: z.infer<typeof listApplicationsSchema>) {
+  const apps = await ctx.client.get<ApplicationMeta[]>('/api/applications');
   const needle = args.query?.trim().toLowerCase();
 
   const matched = apps.filter((app) => {
@@ -116,8 +134,9 @@ const getApplicationSchema = z.object({
   authority: z.string().optional().describe('Authority id or name, when the reference exists in more than one.'),
 });
 
-async function getApplication(client: PlanBrowserClient, args: z.infer<typeof getApplicationSchema>) {
-  const app = await client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+async function getApplication(ctx: ToolContext, args: z.infer<typeof getApplicationSchema>) {
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
   return {
     ...summarise(app),
     furtherInformation: app.furtherInformation,
@@ -136,6 +155,7 @@ async function getApplication(client: PlanBrowserClient, args: z.infer<typeof ge
       datePublished: doc.datePublished,
       starred: !!doc.starred,
       note: doc.note,
+      url: documentUrl(ctx, authorityId, app.reference, doc.localFilename),
     })),
   };
 }
@@ -148,14 +168,24 @@ const getCommentsSchema = z.object({
   limit: z.number().int().min(1).max(500).default(100).describe('Maximum comments to return.'),
 });
 
-async function getComments(client: PlanBrowserClient, args: z.infer<typeof getCommentsSchema>) {
-  const app = await client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+async function getComments(ctx: ToolContext, args: z.infer<typeof getCommentsSchema>) {
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  // Statutory consultee responses are published as documents, not comments, and
+  // neighbour comments often refer to them. Point at them explicitly so they are
+  // not missed, even when there are no neighbour comments at all.
+  const consulteeDocuments = (app.documents ?? []).filter(isConsulteeResponse).length;
+  const consulteeHint = consulteeDocuments
+    ? {
+        consulteeDocuments,
+        hint: `${consulteeDocuments} consultee response document(s) are not included above; use get_consultees.`,
+      }
+    : {};
   if (!app.hasComments) {
-    return { total: 0, returned: 0, offset: 0, comments: [] };
+    return { total: 0, returned: 0, offset: 0, comments: [], ...consulteeHint };
   }
 
   const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
-  const comments = await client.get<Comment[]>(
+  const comments = await ctx.client.get<Comment[]>(
     `/api/documents/${encodeURIComponent(authorityId)}/${encodeURIComponent(safeReference(app.reference))}/comments.json`,
   );
   const needle = args.stance?.trim().toLowerCase();
@@ -173,6 +203,64 @@ async function getComments(client: PlanBrowserClient, args: z.infer<typeof getCo
       date: comment.date,
       text: comment.text,
     })),
+    ...consulteeHint,
+  };
+}
+
+// Idox portals publish statutory consultee responses (the county highway
+// authority, the Environment Agency, a campaign group) as documents with a
+// "Consultee" document type, not as comments. A notification list is not a
+// response and is excluded.
+const CONSULTEE_RESPONSE = /consultee|consultation response|statutory response/i;
+const NOT_A_RESPONSE = /notification list|notified neighbours/i;
+
+function isConsulteeResponse(doc: DocumentMeta): boolean {
+  const type = doc.documentType ?? '';
+  return CONSULTEE_RESPONSE.test(type) && !NOT_A_RESPONSE.test(type);
+}
+
+const getConsulteesSchema = z.object({
+  reference: z.string().describe('Application reference.'),
+  authority: z.string().optional().describe('Authority id or name.'),
+});
+
+async function getConsultees(ctx: ToolContext, args: z.infer<typeof getConsulteesSchema>) {
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
+  const responses = (app.documents ?? []).filter(isConsulteeResponse);
+
+  // One consultee can file several files (a letter and a scanned copy, or
+  // several attachments), so group them under the name they filed as.
+  const groups = new Map<string, { name: string; documents: ReturnType<typeof consulteeDocument>[] }>();
+  for (const doc of responses) {
+    const name = (doc.description || doc.documentType || 'Consultee').trim();
+    const group = groups.get(name) ?? { name, documents: [] };
+    group.documents.push(consulteeDocument(ctx, authorityId, app.reference, doc));
+    groups.set(name, group);
+  }
+
+  return {
+    total: groups.size,
+    consultees: [...groups.values()],
+    ...(responses.length === 0
+      ? {
+          hint: 'No consultee responses are stored as documents for this application. Check get_comments, or search_documents for the consultee by name.',
+        }
+      : {}),
+  };
+}
+
+function consulteeDocument(
+  ctx: ToolContext,
+  authorityId: string,
+  reference: string,
+  doc: DocumentMeta,
+): { filename: string; documentType: string; datePublished: string; url: string } {
+  return {
+    filename: doc.localFilename,
+    documentType: doc.documentType,
+    datePublished: doc.datePublished,
+    url: documentUrl(ctx, authorityId, reference, doc.localFilename),
   };
 }
 
@@ -183,19 +271,40 @@ const searchDocumentsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20).describe('Maximum matching documents to return.'),
 });
 
-async function searchDocuments(client: PlanBrowserClient, args: z.infer<typeof searchDocumentsSchema>) {
-  // The search endpoint returns no hits for an unknown application, so check the
-  // reference first; otherwise a typo looks like a clean result.
-  await client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+async function searchDocuments(ctx: ToolContext, args: z.infer<typeof searchDocumentsSchema>) {
+  // Also gives the authority id that document links need.
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
 
-  const data = await client.get<{ hits: DocumentSearchHit[] }>(
+  const data = await ctx.client.get<{ hits: DocumentSearchHit[]; extraction?: DocumentExtraction }>(
     applicationPath(args.reference, args.authority, '/documents/search', { q: args.query }),
   );
   const hits = data.hits ?? [];
+  const extraction = data.extraction;
+
   return {
     total: hits.length,
     returned: Math.min(args.limit, hits.length),
-    hits: hits.slice(0, args.limit),
+    hits: hits.slice(0, args.limit).map((hit) => ({
+      filename: hit.filename,
+      documentType: hit.documentType,
+      description: hit.description,
+      datePublished: hit.datePublished,
+      matches: hit.matches,
+      offset: hit.offset,
+      snippet: hit.snippet,
+      ...(hit.drawingNumber ? { drawingNumber: hit.drawingNumber } : {}),
+      url: documentUrl(ctx, authorityId, app.reference, hit.filename),
+    })),
+    ...(extraction ? { extraction } : {}),
+    ...(hits.length === 0
+      ? {
+          hint:
+            extraction && extraction.withText === 0
+              ? 'No document in this application has extractable text: scanned PDFs and legacy .doc files have none. Use render_page to see a scanned page.'
+              : 'No document contains this text. Try a shorter or different term, or a drawing number such as "23006/002".',
+        }
+      : {}),
   };
 }
 
@@ -203,17 +312,97 @@ const readDocumentSchema = z.object({
   reference: z.string().describe('Application reference.'),
   filename: z.string().describe('Document filename exactly as returned by get_application.'),
   authority: z.string().optional().describe('Authority id or name.'),
-  offset: z.number().int().min(0).default(0).describe('Character offset to start at.'),
+  query: z
+    .string()
+    .optional()
+    .describe(
+      'Text to find in the document. The window starts just before its first occurrence, instead of at offset.',
+    ),
+  offset: z.number().int().min(0).default(0).describe('Character offset to start at. Ignored when query is given.'),
   limit: z.number().int().min(1).max(50000).default(20000).describe('Maximum characters to return.'),
 });
 
-async function readDocument(client: PlanBrowserClient, args: z.infer<typeof readDocumentSchema>) {
-  return client.get(
+interface DocumentTextResponse {
+  filename: string;
+  text: string;
+  total: number;
+  offset: number;
+  limit: number;
+  nextOffset?: number;
+  match?: { offset: number; length: number } | null;
+  textAvailable: boolean;
+}
+
+async function readDocument(ctx: ToolContext, args: z.infer<typeof readDocumentSchema>) {
+  const data = await ctx.client.get<DocumentTextResponse>(
     applicationPath(args.reference, args.authority, `/documents/${encodeURIComponent(args.filename)}/text`, {
       offset: String(args.offset),
       limit: String(args.limit),
+      ...(args.query ? { q: args.query } : {}),
     }),
   );
+  if (args.query && data.match === null) {
+    return {
+      ...data,
+      hint: `"${args.query}" does not occur in this document (${data.total} characters). Read from offset 0, or search the application for a document that mentions it.`,
+    };
+  }
+  return data;
+}
+
+const renderPageSchema = z.object({
+  reference: z.string().describe('Application reference.'),
+  filename: z.string().describe('PDF filename exactly as returned by get_application.'),
+  page: z.number().int().min(1).default(1).describe('1-based page number.'),
+  authority: z.string().optional().describe('Authority id or name.'),
+  width: z.number().int().min(400).max(2400).default(1400).describe('Image width in pixels.'),
+});
+
+// Returns the page as an image, so a drawing inside a large appendix can be
+// shown rather than described. The text block repeats the document link with
+// #page=N so the same page can be opened at full resolution.
+async function renderPage(ctx: ToolContext, args: z.infer<typeof renderPageSchema>): Promise<CallToolResult> {
+  const png = await ctx.client.getBinary(
+    applicationPath(
+      args.reference,
+      args.authority,
+      `/documents/${encodeURIComponent(args.filename)}/page/${args.page}`,
+      {
+        width: String(args.width),
+      },
+    ),
+  );
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
+  const url = `${documentUrl(ctx, authorityId, app.reference, args.filename)}#page=${args.page}`;
+  return {
+    content: [
+      { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+      {
+        type: 'text',
+        text: JSON.stringify({
+          reference: app.reference,
+          filename: args.filename,
+          page: args.page,
+          width: args.width,
+          url,
+        }),
+      },
+    ],
+  };
+}
+
+const indexDocumentsSchema = z.object({
+  reference: z.string().describe('Application reference.'),
+  authority: z.string().optional().describe('Authority id or name.'),
+});
+
+// Extraction over a large pack can take a minute. This starts it in the
+// background and reports progress; call it again to poll.
+async function indexDocuments(ctx: ToolContext, args: z.infer<typeof indexDocumentsSchema>) {
+  return ctx.client.post<DocumentIndexJob>(applicationPath(args.reference, args.authority, '/documents/index'), {
+    authority: args.authority,
+  });
 }
 
 interface InsightsResponse {
@@ -229,8 +418,10 @@ const getInsightsSchema = z.object({
   authority: z.string().optional().describe('Authority id or name.'),
 });
 
-async function getInsights(client: PlanBrowserClient, args: z.infer<typeof getInsightsSchema>) {
-  const data = await client.get<InsightsResponse>(
+async function getInsights(ctx: ToolContext, args: z.infer<typeof getInsightsSchema>) {
+  const app = await ctx.client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
+  const authorityId = app.authorityId ?? DEFAULT_AUTHORITY_ID;
+  const data = await ctx.client.get<InsightsResponse>(
     applicationPath(args.reference, args.authority, '/insights', { refresh: '0' }),
   );
   if (data.status === 'none') {
@@ -264,6 +455,11 @@ async function getInsights(client: PlanBrowserClient, args: z.infer<typeof getIn
       page: image.page,
       filename: image.localFilename,
       score: image.score,
+      url: `${documentUrl(ctx, authorityId, app.reference, image.localFilename)}#page=${image.page}`,
+      imageUrl: new URL(
+        `/api/applications/${encodeURIComponent(app.reference)}/insights/images/${encodeURIComponent(image.imageFile)}?authority=${encodeURIComponent(authorityId)}`,
+        ctx.publicUrl,
+      ).toString(),
     })),
     progress: data.progress,
   };
@@ -308,7 +504,7 @@ function compactRecord(record: PlanItRecord) {
   };
 }
 
-async function searchPlanit(client: PlanBrowserClient, args: z.infer<typeof searchPlanitSchema>) {
+async function searchPlanit(ctx: ToolContext, args: z.infer<typeof searchPlanitSchema>) {
   const params = new URLSearchParams({ postcode: args.postcode, radius: String(args.radius) });
   for (const [key, value] of Object.entries(args.filters ?? {})) {
     if (value) {
@@ -320,7 +516,7 @@ async function searchPlanit(client: PlanBrowserClient, args: z.infer<typeof sear
     params.set('order', args.sort.order);
   }
 
-  const data = await client.get<PlanItResponse>(`/api/search?${params.toString()}`);
+  const data = await ctx.client.get<PlanItResponse>(`/api/search?${params.toString()}`);
   const records = (data.records ?? []).slice(0, args.limit).map(compactRecord);
   return {
     total: data.total ?? data.records?.length ?? 0,
@@ -334,8 +530,8 @@ const downloadApplicationSchema = z.object({
   authority: z.string().optional().describe('Authority id or PlanIt area name. Defaults to Cambridge.'),
 });
 
-async function downloadApplication(client: PlanBrowserClient, args: z.infer<typeof downloadApplicationSchema>) {
-  const data = await client.post<{ item: QueueItem; authority: { id: string; name: string } }>('/api/download', {
+async function downloadApplication(ctx: ToolContext, args: z.infer<typeof downloadApplicationSchema>) {
+  const data = await ctx.client.post<{ item: QueueItem; authority: { id: string; name: string } }>('/api/download', {
     reference: args.reference,
     authority: args.authority,
   });
@@ -350,8 +546,8 @@ const getQueueSchema = z.object({
   reference: z.string().optional().describe('Only return queue items for this application reference.'),
 });
 
-async function getQueue(client: PlanBrowserClient, args: z.infer<typeof getQueueSchema>) {
-  const items = await client.get<QueueItem[]>('/api/queue');
+async function getQueue(ctx: ToolContext, args: z.infer<typeof getQueueSchema>) {
+  const items = await ctx.client.get<QueueItem[]>('/api/queue');
   const matched = args.reference ? items.filter((item) => item.reference === args.reference) : items;
   return {
     total: matched.length,
@@ -368,7 +564,13 @@ async function getQueue(client: PlanBrowserClient, args: z.infer<typeof getQueue
   };
 }
 
-export function registerTools(server: McpServer, client: PlanBrowserClient): void {
+export function registerTools(
+  server: McpServer,
+  client: PlanBrowserClient,
+  options: { publicUrl?: string } = {},
+): void {
+  const ctx: ToolContext = { client, publicUrl: options.publicUrl ?? client.baseUrl };
+
   server.registerTool(
     'list_applications',
     {
@@ -378,7 +580,7 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
       inputSchema: listApplicationsSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => listApplications(client, args)),
+    (args) => run(() => listApplications(ctx, args)),
   );
 
   server.registerTool(
@@ -386,11 +588,11 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Get application',
       description:
-        'Get one downloaded application in full: address, proposal, status, key dates, further information, location and every document filename. Call this before reading documents or comments so you have exact filenames and the authority id.',
+        'Get one downloaded application in full: address, proposal, status, key dates, further information, location and every document with its type, date and a URL. Call this before reading documents or comments so you have exact filenames and the authority id. A document URL opens the PDF; append #page=N to open it at a page, or use render_page to get an image.',
       inputSchema: getApplicationSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => getApplication(client, args)),
+    (args) => run(() => getApplication(ctx, args)),
   );
 
   server.registerTool(
@@ -398,11 +600,23 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Get comments',
       description:
-        "Read neighbour comments for a downloaded application, with each comment's stance (support, object or neutral).",
+        "Read neighbour comments for a downloaded application, with each comment's stance (support, object or neutral). Statutory consultee responses are documents, not comments: when any exist the result says so, and get_consultees lists them.",
       inputSchema: getCommentsSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => getComments(client, args)),
+    (args) => run(() => getComments(ctx, args)),
+  );
+
+  server.registerTool(
+    'get_consultees',
+    {
+      title: 'Get consultee responses',
+      description:
+        'List statutory consultee responses filed as documents, such as the county highway authority, the Environment Agency or a campaign group, grouped by consultee name with a URL for each. Read one with read_document or search_documents.',
+      inputSchema: getConsulteesSchema,
+      annotations: { readOnlyHint: true },
+    },
+    (args) => run(() => getConsultees(ctx, args)),
   );
 
   server.registerTool(
@@ -410,11 +624,11 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Search document contents',
       description:
-        "Search inside one application's documents by text content and get matching documents with a snippet. The first search on an application extracts text from all its documents, which can take a minute on large applications. Use read_document to read a full document.",
+        'Search inside one application\'s documents by text content and get matching documents with a snippet, the character offset of the match and a URL. A query that matches no literal text is also tried as a drawing number, so a citation like "KMC 23006/002" can resolve to the sheet titled "23006/002". The first search on an application extracts text from all its documents, which can take a minute on large applications; index_documents starts that in the background instead.',
       inputSchema: searchDocumentsSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => searchDocuments(client, args)),
+    (args) => run(() => searchDocuments(ctx, args)),
   );
 
   server.registerTool(
@@ -422,11 +636,35 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Read document text',
       description:
-        "Read a downloaded document's extracted text in windows. Get filenames from get_application. Works for PDF and .docx; scanned (image-only) PDFs and legacy .doc files have no extractable text. Continue with nextOffset while it is present.",
+        "Read a downloaded document's extracted text in windows. Get filenames from get_application. Works for PDF and .docx; scanned (image-only) PDFs and legacy .doc files have no extractable text, and render_page can show their pages. Pass query to open the window at the first occurrence instead of scanning offsets; continue with nextOffset while it is present.",
       inputSchema: readDocumentSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => readDocument(client, args)),
+    (args) => run(() => readDocument(ctx, args)),
+  );
+
+  server.registerTool(
+    'render_page',
+    {
+      title: 'Render a document page',
+      description:
+        'Return one page of a PDF document as an image, so a plan, elevation or render inside a large appendix can be shown to the user. Use get_insights to find which documents and pages hold plans and renders. The result also includes a URL that opens the same page in the PDF viewer.',
+      inputSchema: renderPageSchema,
+      annotations: { readOnlyHint: true },
+    },
+    (args) => respond(() => renderPage(ctx, args)),
+  );
+
+  server.registerTool(
+    'index_documents',
+    {
+      title: 'Index document text',
+      description:
+        'Start extracting the text of every document in an application in the background, so a later search_documents is instant. Returns progress; call it again to poll, or just call search_documents, which extracts on demand.',
+      inputSchema: indexDocumentsSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    (args) => run(() => indexDocuments(ctx, args)),
   );
 
   server.registerTool(
@@ -434,11 +672,11 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Get application insights',
       description:
-        "Get PlanBrowser's cached deterministic summary of an application: headline, key points, extracted metrics, comment tally, and the most relevant plans, elevations and renders with their source document and page. Reads the cache only and never starts a scan; a stale cache is marked stale.",
+        "Get PlanBrowser's cached deterministic summary of an application: headline, key points, extracted metrics, comment tally, and the most relevant plans, elevations and renders with their source document, page, a link to that page and a thumbnail URL. Reads the cache only and never starts a scan; a stale cache is marked stale.",
       inputSchema: getInsightsSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => getInsights(client, args)),
+    (args) => run(() => getInsights(ctx, args)),
   );
 
   server.registerTool(
@@ -450,7 +688,7 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
       inputSchema: searchPlanitSchema,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    (args) => run(() => searchPlanit(client, args)),
+    (args) => run(() => searchPlanit(ctx, args)),
   );
 
   server.registerTool(
@@ -462,7 +700,7 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
       inputSchema: downloadApplicationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    (args) => run(() => downloadApplication(client, args)),
+    (args) => run(() => downloadApplication(ctx, args)),
   );
 
   server.registerTool(
@@ -474,6 +712,6 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
       inputSchema: getQueueSchema,
       annotations: { readOnlyHint: true },
     },
-    (args) => run(() => getQueue(client, args)),
+    (args) => run(() => getQueue(ctx, args)),
   );
 }

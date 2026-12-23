@@ -140,4 +140,63 @@ describe('GET /api/applications/:ref/documents/:filename/text', () => {
     );
     expect(res.status).toBe(404);
   });
+
+  it('opens the window at a query match', async () => {
+    const res = await fetch(textUrl('Statement.pdf', 'limit=40&q=cycle%20parking'));
+    const body = await res.json();
+    expect(body.match).toEqual({ offset: 'The proposal includes twelve '.length, length: 'cycle parking'.length });
+    expect(body.text).toContain('cycle parking');
+  });
+});
+
+describe('GET /api/applications/:ref/documents/:filename/page/:page', () => {
+  function pageUrl(filename: string, page: string, query = ''): string {
+    return `${baseUrl}/api/applications/${encodeURIComponent(REF)}/documents/${encodeURIComponent(filename)}/page/${page}${query ? `?${query}` : ''}`;
+  }
+
+  it('returns the page as a PNG with the page count', async () => {
+    const res = await fetch(pageUrl('Statement.pdf', '1'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('image/png');
+    expect(res.headers.get('x-page-count')).toBe('1');
+    const png = Buffer.from(await res.arrayBuffer());
+    expect(png.subarray(0, 4).toString('hex')).toBe('89504e47');
+  });
+
+  it('rejects a page the document does not have', async () => {
+    const res = await fetch(pageUrl('Statement.pdf', '2'));
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toContain('out of range');
+  });
+
+  it('rejects an invalid page or width', async () => {
+    for (const url of [
+      pageUrl('Statement.pdf', '0'),
+      pageUrl('Statement.pdf', 'abc'),
+      pageUrl('Statement.pdf', '1', 'width=100'),
+      pageUrl('Statement.pdf', '1', 'width=5000'),
+    ]) {
+      expect({ url, status: (await fetch(url)).status }).toEqual({ url, status: 400 });
+    }
+  });
+
+  it('only renders PDFs listed in the application', async () => {
+    expect((await fetch(pageUrl('Letter.doc', '1'))).status).toBe(400);
+    expect((await fetch(pageUrl('Other.pdf', '1'))).status).toBe(404);
+  });
+
+  it('reports a listed document whose file is not on disk', async () => {
+    const res = await fetch(pageUrl('Missing.pdf', '1'));
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toContain('not on disk');
+  });
+});
+
+describe('GET /api/applications/:ref/documents/search', () => {
+  it('returns 404 for an unknown application', async () => {
+    const res = await fetch(
+      `${baseUrl}/api/applications/${encodeURIComponent('99/99999/NOPE')}/documents/search?q=anything`,
+    );
+    expect(res.status).toBe(404);
+  });
 });

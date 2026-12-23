@@ -6,6 +6,7 @@ import { searchApplicationDocuments } from './search.js';
 import { readDocumentText } from './text.js';
 import { extractDocumentText } from './extract.js';
 import { saveApplicationMeta } from '../storage.js';
+import { buildPdf } from '../insights/__fixtures__/pdf.js';
 import type { ApplicationMeta } from '../types.js';
 
 let tmpDir: string;
@@ -80,12 +81,14 @@ describe('extractDocumentText', () => {
 });
 
 describe('searchApplicationDocuments', () => {
-  it('returns an empty list for an unknown reference', async () => {
-    await expect(searchApplicationDocuments('99/99999/NOPE', 'cambridge', 'foo')).resolves.toEqual([]);
+  it('returns null for an unknown reference', async () => {
+    await expect(searchApplicationDocuments('99/99999/NOPE', 'cambridge', 'foo')).resolves.toBeNull();
   });
 
-  it('returns an empty list for a blank query', async () => {
-    await expect(searchApplicationDocuments('24/00123/FUL', 'cambridge', '   ')).resolves.toEqual([]);
+  it('returns no hits for a blank query', async () => {
+    saveApplicationMeta('24/00123/FUL', meta('24/00123/FUL'), 'cambridge');
+    const result = await searchApplicationDocuments('24/00123/FUL', 'cambridge', '   ');
+    expect(result?.hits).toEqual([]);
   });
 
   it('extracts PDFs lazily, caches, and returns ranked hits with snippets', async () => {
@@ -107,11 +110,14 @@ describe('searchApplicationDocuments', () => {
       minimalPdf('This report discusses trees and more trees and even more trees'),
     );
 
-    const hits = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'trees');
+    const { hits, extraction } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'trees'))!;
     // Ranked by occurrence count: the report (3 matches) precedes the plan (1).
-    expect(hits.map((h) => h.localFilename)).toEqual(['Report.pdf', 'Plan.pdf']);
+    expect(hits.map((h) => h.filename)).toEqual(['Report.pdf', 'Plan.pdf']);
     expect(hits[0]!.snippet.match).toBe('trees');
     expect(hits[0]!.snippet.before).toBe('This report discusses ');
+    expect(hits[0]!.matches).toBe(3);
+    expect(hits[0]!.offset).toBe('This report discusses '.length);
+    expect(extraction).toEqual({ documents: 2, withText: 2, withoutText: 0 });
 
     // The cache is now on disk, so a second search does not re-extract.
     const cache = JSON.parse(
@@ -139,12 +145,12 @@ describe('searchApplicationDocuments', () => {
       }),
     );
 
-    const hits = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'needle');
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'needle'))!;
     expect(hits).toHaveLength(1);
     expect(hits[0]!.snippet.match).toBe('needle');
     // The on-disk text does not contain the cached text, proving the cache was
     // trusted rather than re-extracting.
-    expect(await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'actual')).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'actual'))!.hits).toEqual([]);
   });
 
   it('re-extracts a file whose contents change after it was cached', async () => {
@@ -156,17 +162,39 @@ describe('searchApplicationDocuments', () => {
     writeDoc('24/00123/FUL', 'Doc.pdf', minimalPdf('first version'));
 
     expect(
-      (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'first')).map((h) => h.localFilename),
+      (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'first'))!.hits.map((h) => h.filename),
     ).toEqual(['Doc.pdf']);
-    expect(await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'second')).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'second'))!.hits).toEqual([]);
 
     // Replace the file with new content under the same filename.
     writeDoc('24/00123/FUL', 'Doc.pdf', minimalPdf('second version'));
 
     expect(
-      (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'second')).map((h) => h.localFilename),
+      (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'second'))!.hits.map((h) => h.filename),
     ).toEqual(['Doc.pdf']);
-    expect(await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'first')).toEqual([]);
+    expect((await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'first'))!.hits).toEqual([]);
+  });
+
+  it('does not return a stale cache entry for a document that has gone', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      { localFilename: 'Kept.pdf', datePublished: '01 Jan 2026', documentType: 'Reports', description: 'Kept' },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    const dir = path.join(tmpDir, 'cambridge', '24-00123-FUL');
+    writeDoc('24/00123/FUL', 'Kept.pdf', minimalPdf('kept text'));
+    // A cache entry left behind by a document that is no longer in the
+    // application (or on disk).
+    fs.writeFileSync(
+      path.join(dir, 'search-text.json'),
+      JSON.stringify({
+        version: 1,
+        documents: { 'Deleted.pdf': { text: 'needle in a deleted file', mtimeMs: 1, size: 1 } },
+      }),
+    );
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'needle'))!;
+    expect(hits).toEqual([]);
   });
 
   it('skips absent files and caches unsupported types as empty', async () => {
@@ -179,14 +207,59 @@ describe('searchApplicationDocuments', () => {
     // Only the unsupported .doc is present on disk.
     writeDoc('24/00123/FUL', 'Letter.doc', Buffer.from('whatever'));
 
-    const hits = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'anything');
-    expect(hits).toEqual([]);
+    const result = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'anything');
+    expect(result!.hits).toEqual([]);
+    expect(result!.extraction).toEqual({ documents: 2, withText: 0, withoutText: 2 });
 
     const cache = JSON.parse(
       fs.readFileSync(path.join(tmpDir, 'cambridge', '24-00123-FUL', 'search-text.json'), 'utf-8'),
     );
     expect(cache.documents['Missing.pdf']).toBeUndefined();
     expect(cache.documents['Letter.doc'].text).toBe('');
+  });
+});
+
+describe('drawing numbers', () => {
+  function setupSheet(text: string): void {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      { localFilename: 'Sheet.pdf', datePublished: '01 Jan 2026', documentType: 'Drawings', description: 'SHEET' },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    writeDoc('24/00123/FUL', 'Sheet.pdf', minimalPdf(text));
+  }
+
+  it('resolves a citation with extra context to the sheet that carries the number', async () => {
+    setupSheet('Proposed access. Drawing 23006/002 Rev B.');
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'KMC 23006/002'))!;
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.drawingNumber).toBe('23006/002 Rev B');
+    expect(hits[0]!.snippet.match).toBe('23006/002 Rev B');
+    expect(hits[0]!.offset).toBe('Proposed access. Drawing '.length);
+  });
+
+  it('ignores the word a title block puts before the number', async () => {
+    setupSheet('SHEET 23006/002 Rev B PROPOSED ACCESS');
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'KMC 23006/002'))!;
+    expect(hits.map((hit) => hit.drawingNumber)).toEqual(['23006/002 Rev B']);
+  });
+
+  it('matches a coded sheet number regardless of spacing and case', async () => {
+    setupSheet('25022-KMC-HGN-XX-DR-CH-0101 Proposed junction');
+
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', '25022 kmc hgn xx dr ch 0101'))!;
+    expect(hits.map((hit) => hit.drawingNumber)).toEqual(['25022-KMC-HGN-XX-DR-CH-0101']);
+  });
+
+  it('does not treat dates, financial years or directives as drawing numbers', async () => {
+    setupSheet('Received 2026-01-02. The 2024/25 accounts cite directive 2011/92/EU.');
+
+    for (const query of ['2026 01 02', '2024 25', '2011 92']) {
+      const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', query))!;
+      expect({ query, hits }).toEqual({ query, hits: [] });
+    }
   });
 });
 
@@ -240,6 +313,48 @@ describe('readDocumentText', () => {
     expect(window).toEqual({ text: '', total, offset: total, limit: 10 });
   });
 
+  it('opens a window just before a query match and reports where it is', async () => {
+    const app = meta('24/00123/FUL');
+    app.documents = [
+      {
+        localFilename: 'Statement.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Reports',
+        description: 'Statement',
+      },
+    ];
+    saveApplicationMeta('24/00123/FUL', app, 'cambridge');
+    const filler = Array.from({ length: 8 }, (_, line) => ({
+      x: 50,
+      y: 700 - line * 20,
+      size: 12,
+      str: 'alpha '.repeat(8).trim(),
+    }));
+    writeDoc(
+      '24/00123/FUL',
+      'Statement.pdf',
+      buildPdf([{ texts: [...filler, { x: 50, y: 500, size: 12, str: 'the Camcycle response' }] }]),
+    );
+
+    const dir = path.join(tmpDir, 'cambridge', '24-00123-FUL');
+    const window = await readDocumentText(dir, app.documents[0]!, 0, 100, 'camcycle');
+    const match = window!.match!;
+    expect(match.length).toBe(8);
+    expect(match.offset).toBeGreaterThan(25);
+    // A 100-character window keeps a quarter of itself as context before the hit.
+    expect(window!.offset).toBe(match.offset - 25);
+    expect(window!.text).toContain('Camcycle');
+  });
+
+  it('reports no match without returning a window', async () => {
+    const { dir, doc } = setupStatement('The proposal includes twelve cycle parking spaces');
+
+    const window = await readDocumentText(dir, doc, 0, 100, 'Camcycle');
+    expect(window!.match).toBeNull();
+    expect(window!.text).toBe('');
+    expect(window!.total).toBe('The proposal includes twelve cycle parking spaces'.length);
+  });
+
   it('returns null when the document file is absent', async () => {
     const { dir, doc } = setupStatement('present');
     await expect(readDocumentText(dir, { ...doc, localFilename: 'Gone.pdf' }, 0, 10)).resolves.toBeNull();
@@ -254,7 +369,7 @@ describe('readDocumentText', () => {
 
     // "twelve" sits beyond the window that was read, proving the whole document
     // was cached rather than just the slice.
-    const hits = await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'twelve');
-    expect(hits.map((hit) => hit.localFilename)).toEqual(['Statement.pdf']);
+    const { hits } = (await searchApplicationDocuments('24/00123/FUL', 'cambridge', 'twelve'))!;
+    expect(hits.map((hit) => hit.filename)).toEqual(['Statement.pdf']);
   });
 });

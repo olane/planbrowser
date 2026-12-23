@@ -26,6 +26,12 @@ describe('extractMetrics', () => {
     expect(metrics['Floorspace']).toBe('4500 m²');
   });
 
+  it('reports cycle parking separately from car parking', () => {
+    const metrics = extractMetrics('The scheme provides twelve cycle parking spaces and 40 car parking spaces.');
+    expect(metrics['Cycle parking']).toBe('12');
+    expect(metrics['Parking']).toBe('40 spaces');
+  });
+
   it('does not invent metrics from unrelated numbers', () => {
     const metrics = extractMetrics('Erection of a single storey rear extension.');
     expect(metrics['Dwellings']).toBeUndefined();

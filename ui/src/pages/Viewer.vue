@@ -1083,7 +1083,7 @@ const runContentSearch = async (query: string) => {
     }
     const snippets: Record<string, DocumentSnippet> = {};
     for (const hit of hits) {
-      snippets[hit.localFilename] = hit.snippet;
+      snippets[hit.filename] = hit.snippet;
     }
     contentSnippets.value = snippets;
   } catch (e) {

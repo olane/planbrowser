@@ -13,7 +13,14 @@ export interface DocumentTextWindow {
   offset: number;
   limit: number;
   nextOffset?: number;
+  // Set when the caller asked for a query: where it occurs in the document
+  // (absolute character offset), or null when the document does not contain it.
+  match?: { offset: number; length: number } | null;
 }
+
+// Characters of context before a query match, so a window opened at a hit does
+// not start mid-sentence.
+const MATCH_CONTEXT = 200;
 
 // Returns null when the document's file is not on disk (yet), which callers must
 // distinguish from a document that exists but has no extractable text.
@@ -46,12 +53,15 @@ export async function loadDocumentText(
 }
 
 // Shares the search-text cache, so a document is parsed once whether it is read
-// or searched. Null when the file is not on disk.
+// or searched. Null when the file is not on disk. With a query, the window opens
+// just before the first occurrence instead of at `offset`, and `match` reports
+// where it was found.
 export async function readDocumentText(
   dir: string,
   doc: DocumentMeta,
   offset: number,
   limit: number,
+  query?: string,
 ): Promise<DocumentTextWindow | null> {
   const cache = readSearchText(dir);
   const loaded = await loadDocumentText(dir, doc, cache);
@@ -63,6 +73,26 @@ export async function readDocumentText(
   }
 
   const total = loaded.text.length;
+  const needle = query?.trim();
+  if (needle) {
+    const index = loaded.text.toLowerCase().indexOf(needle.toLowerCase());
+    if (index < 0) {
+      return { text: '', total, offset: 0, limit, match: null };
+    }
+    // Keep the match inside the window even when the caller asks for a short one.
+    const context = Math.min(MATCH_CONTEXT, Math.floor(limit / 4));
+    const start = Math.max(0, index - context);
+    const end = Math.min(start + limit, total);
+    return {
+      text: loaded.text.slice(start, end),
+      total,
+      offset: start,
+      limit,
+      match: { offset: index, length: needle.length },
+      ...(end < total ? { nextOffset: end } : {}),
+    };
+  }
+
   const start = Math.min(offset, total);
   const end = Math.min(start + limit, total);
   return {
