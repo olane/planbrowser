@@ -1,0 +1,260 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createApp } from '../app.js';
+import { buildPdf } from '../insights/__fixtures__/pdf.js';
+import { PlanBrowserClient } from './client.js';
+import { createMcpServer } from './server.js';
+
+const REF = '26/03198/FUL';
+const ARCHIVED_REF = '26/00001/HFUL';
+const STARRED_REF = '26/00002/HFUL';
+const STATEMENT = 'The transport statement proposes twelve cycle parking spaces and a new access road.';
+
+let tmpDir: string;
+let httpServer: Server;
+let mcpServer: ReturnType<typeof createMcpServer>;
+let mcpClient: Client;
+
+function appDir(reference: string): string {
+  return path.join(tmpDir, 'cambridge', reference.replaceAll('/', '-'));
+}
+
+function writeApplication(reference: string, meta: Record<string, unknown>): void {
+  const dir = appDir(reference);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify(meta));
+}
+
+beforeAll(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planbrowser-mcp-'));
+  process.env.DOWNLOADS_DIR = tmpDir;
+
+  writeApplication(REF, {
+    reference: REF,
+    authorityId: 'cambridge',
+    address: '1 Mill Road, Cambridge',
+    description: 'Redevelopment of the site to provide 42 dwellings.',
+    status: 'Undecided',
+    dates: { 'Application Received': 'Mon 01 Sep 2026' },
+    hasComments: true,
+    scrapedAt: '2026-09-02T10:00:00.000Z',
+    portalUrl: 'https://example.test/26-03198-FUL',
+    location: {
+      center: { lat: 52.2, lon: 0.12 },
+      bbox: { minLon: 0.1, minLat: 52.1, maxLon: 0.2, maxLat: 52.3 },
+      polygons: [
+        [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+          ],
+        ],
+      ],
+    },
+    documents: [
+      {
+        localFilename: 'Transport Statement.pdf',
+        datePublished: '02 Sep 2026',
+        documentType: 'Transport Statement',
+        description: 'TRANSPORT STATEMENT',
+      },
+      {
+        localFilename: 'Site Plan.pdf',
+        datePublished: '02 Sep 2026',
+        documentType: 'Drawings',
+        description: 'SITE PLAN',
+      },
+    ],
+  });
+  fs.writeFileSync(
+    path.join(appDir(REF), 'Transport Statement.pdf'),
+    buildPdf([{ texts: [{ x: 50, y: 500, size: 12, str: STATEMENT }] }]),
+  );
+  fs.writeFileSync(
+    path.join(appDir(REF), 'Site Plan.pdf'),
+    buildPdf([{ texts: [{ x: 50, y: 500, size: 12, str: 'Site plan drawing with access' }] }]),
+  );
+  fs.writeFileSync(
+    path.join(appDir(REF), 'comments.json'),
+    JSON.stringify([
+      { address: '2 Mill Road', stance: 'object', date: '10 Sep 2026', text: 'Too much traffic.' },
+      { address: '4 Mill Road', stance: 'support', date: '11 Sep 2026', text: 'Good use of the site.' },
+    ]),
+  );
+
+  writeApplication(ARCHIVED_REF, {
+    reference: ARCHIVED_REF,
+    authorityId: 'cambridge',
+    address: '9 High Street',
+    description: 'Rear extension',
+    status: 'Decided',
+    dates: {},
+    hasComments: false,
+    scrapedAt: '2026-08-01T00:00:00.000Z',
+    documents: [],
+  });
+  writeApplication(STARRED_REF, {
+    reference: STARRED_REF,
+    authorityId: 'cambridge',
+    address: '12 Mill Road',
+    description: 'Front extension',
+    status: 'Undecided',
+    dates: {},
+    hasComments: false,
+    scrapedAt: '2026-09-03T00:00:00.000Z',
+    documents: [],
+  });
+  fs.writeFileSync(
+    path.join(tmpDir, '_state.json'),
+    JSON.stringify({
+      version: 1,
+      apps: {
+        [`cambridge/${ARCHIVED_REF}`]: { starred: true, archived: true },
+        [`cambridge/${STARRED_REF}`]: { starred: true, archived: false },
+      },
+    }),
+  );
+
+  const app = createApp();
+  httpServer = await new Promise<Server>((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const baseUrl = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
+  mcpServer = createMcpServer(new PlanBrowserClient(baseUrl));
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcpServer.connect(serverTransport);
+  mcpClient = new Client({ name: 'planbrowser-test', version: '1.0.0' });
+  await mcpClient.connect(clientTransport);
+});
+
+afterAll(async () => {
+  await mcpClient.close();
+  await mcpServer.close();
+  await new Promise<void>((resolve) => {
+    httpServer.close(() => resolve());
+    httpServer.closeAllConnections();
+  });
+  delete process.env.DOWNLOADS_DIR;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function call(name: string, args: Record<string, unknown> = {}) {
+  const result = await mcpClient.callTool({ name, arguments: args });
+  const first = (result.content as Array<{ type: string; text?: string }>)[0];
+  const text = first?.text ?? '';
+  return { isError: result.isError === true, text, data: result.isError ? null : JSON.parse(text) };
+}
+
+describe('planbrowser MCP tools', () => {
+  it('exposes the full tool set', async () => {
+    const { tools } = await mcpClient.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      'download_application',
+      'get_application',
+      'get_comments',
+      'get_insights',
+      'get_queue',
+      'list_applications',
+      'read_document',
+      'search_documents',
+      'search_planit',
+    ]);
+  });
+
+  it('lists active applications, most recently synced first', async () => {
+    const active = await call('list_applications');
+    expect(active.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF, REF]);
+    expect(active.data.total).toBe(2);
+
+    const archived = await call('list_applications', { archived: 'only' });
+    expect(archived.data.applications.map((app: { reference: string }) => app.reference)).toEqual([ARCHIVED_REF]);
+
+    const all = await call('list_applications', { archived: 'include' });
+    expect(all.data.total).toBe(3);
+  });
+
+  it('filters by text and by starred, keeping archived out unless asked', async () => {
+    const byAddress = await call('list_applications', { query: 'mill road' });
+    expect(byAddress.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF, REF]);
+
+    const starred = await call('list_applications', { starred: true });
+    expect(starred.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF]);
+  });
+
+  it('returns an application with its documents and no boundary polygons', async () => {
+    const { data } = await call('get_application', { reference: REF });
+    expect(data.address).toBe('1 Mill Road, Cambridge');
+    expect(data.documents.map((doc: { filename: string }) => doc.filename)).toEqual([
+      'Transport Statement.pdf',
+      'Site Plan.pdf',
+    ]);
+    expect(data.location.hasBoundary).toBe(true);
+    expect(data.location.polygons).toBeUndefined();
+    expect(data.documentCount).toBe(2);
+  });
+
+  it('reads a document in windows', async () => {
+    const first = await call('read_document', { reference: REF, filename: 'Transport Statement.pdf', limit: 15 });
+    expect(first.data.text.length).toBe(15);
+    expect(first.data.nextOffset).toBe(15);
+
+    const rest = await call('read_document', {
+      reference: REF,
+      filename: 'Transport Statement.pdf',
+      offset: 15,
+      limit: 5000,
+    });
+    expect(first.data.text + rest.data.text).toBe(STATEMENT);
+    expect(rest.data.nextOffset).toBeUndefined();
+  });
+
+  it('searches document contents and returns snippets', async () => {
+    const { data } = await call('search_documents', { reference: REF, query: 'cycle parking' });
+    expect(data.hits).toHaveLength(1);
+    expect(data.hits[0].localFilename).toBe('Transport Statement.pdf');
+    expect(data.hits[0].snippet.match).toBe('cycle parking');
+  });
+
+  it('filters comments by stance', async () => {
+    const all = await call('get_comments', { reference: REF });
+    expect(all.data.total).toBe(2);
+
+    const objections = await call('get_comments', { reference: REF, stance: 'object' });
+    expect(objections.data.comments).toEqual([
+      { address: '2 Mill Road', stance: 'object', date: '10 Sep 2026', text: 'Too much traffic.' },
+    ]);
+  });
+
+  it('reports missing insights without starting a scan', async () => {
+    const { data } = await call('get_insights', { reference: REF });
+    expect(data.status).toBe('none');
+    expect(data.hint).toContain('No insights');
+  });
+
+  it('reports an empty download queue', async () => {
+    const { data } = await call('get_queue');
+    expect(data).toEqual({ total: 0, items: [] });
+  });
+
+  it('turns API failures into readable tool errors', async () => {
+    const missingApp = await call('get_application', { reference: '99/99999/NOPE' });
+    expect(missingApp.isError).toBe(true);
+    expect(missingApp.text).toContain('Application not found');
+
+    const missingDoc = await call('read_document', { reference: REF, filename: 'Nope.pdf' });
+    expect(missingDoc.isError).toBe(true);
+    expect(missingDoc.text).toContain('Document not found');
+
+    const missingSearch = await call('search_documents', { reference: '99/99999/NOPE', query: 'anything' });
+    expect(missingSearch.isError).toBe(true);
+    expect(missingSearch.text).toContain('Application not found');
+  });
+});

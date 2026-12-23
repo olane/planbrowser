@@ -10,7 +10,7 @@ interface CachedDocumentText {
   size: number;
 }
 
-interface SearchTextFile {
+export interface SearchTextFile {
   version: number;
   documents: Record<string, CachedDocumentText>;
 }

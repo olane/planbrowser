@@ -1,9 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { DocumentSearchHit, DocumentSnippet } from '../types.js';
 import { resolveApplicationMeta } from '../storage.js';
-import { extractDocumentText } from './extract.js';
 import { readSearchText, writeSearchText } from './searchTextCache.js';
+import { loadDocumentText } from './text.js';
 
 // Characters of context kept on either side of a match for the snippet.
 const SNIPPET_CONTEXT = 60;
@@ -62,30 +60,13 @@ export async function searchApplicationDocuments(
   // Ensure every document has cached text before searching, so extraction is a
   // one-time cost paid on the first query rather than during download. A cached
   // entry is only trusted while the file's mtime/size is unchanged, so replaced
-  // files are re-extracted.
+  // files are re-extracted. Files not on disk yet (e.g. a download still in
+  // progress) are skipped and picked up by a later search once they land.
   for (const doc of documents) {
-    const filePath = path.join(dir, doc.localFilename);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(filePath);
-    } catch {
-      // File not on disk yet (e.g. a download still in progress): skip it and
-      // let a later search pick it up once it lands.
-      continue;
+    const loaded = await loadDocumentText(dir, doc, cache);
+    if (loaded?.dirty) {
+      dirty = true;
     }
-    const cached = cache.documents[doc.localFilename];
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-      continue;
-    }
-
-    let text = '';
-    try {
-      text = (await extractDocumentText(filePath)) ?? '';
-    } catch {
-      text = '';
-    }
-    cache.documents[doc.localFilename] = { text, mtimeMs: stat.mtimeMs, size: stat.size };
-    dirty = true;
   }
 
   if (dirty) {
