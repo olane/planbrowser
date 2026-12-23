@@ -148,6 +148,33 @@ describe('DownloadQueue', () => {
     expect(queue.getQueue()).toHaveLength(1);
   });
 
+  it('enqueue re-arms a failed item so a retry clears its error', () => {
+    const queue = new DownloadQueue({ autoStart: false });
+    const item = queue.enqueue('24/0001/FUL', 'cambridge');
+    item.status = 'failed';
+    item.error = 'boom';
+    item.completedAt = '2024-01-01T00:00:01.000Z';
+
+    const again = queue.enqueue('24/0001/FUL', 'cambridge');
+    expect(again.id).toBe(item.id);
+    expect(again.status).toBe('pending');
+    expect(again.error).toBeUndefined();
+    expect(queue.getQueue()).toHaveLength(1);
+  });
+
+  it('enqueue reuses a completed item instead of adding a duplicate row', () => {
+    const queue = new DownloadQueue({ autoStart: false });
+    const item = queue.enqueue('24/0001/FUL', 'cambridge');
+    item.status = 'completed';
+    item.completedAt = '2024-01-01T00:00:01.000Z';
+
+    const again = queue.enqueue('24/0001/FUL', 'cambridge');
+    expect(again.id).toBe(item.id);
+    expect(again.status).toBe('pending');
+    expect(again.completedAt).toBeUndefined();
+    expect(queue.getQueue()).toHaveLength(1);
+  });
+
   it('clearCompleted removes cancelled items too', () => {
     const queue = new DownloadQueue({ autoStart: false });
     const item = queue.enqueue('24/0001/FUL', 'cambridge');

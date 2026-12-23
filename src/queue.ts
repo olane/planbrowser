@@ -30,14 +30,14 @@ export class DownloadQueue {
   }
 
   enqueue(reference: string, authorityId: string = DEFAULT_AUTHORITY_ID) {
-    const existing = this.queue.find(
-      (item) =>
-        item.reference === reference &&
-        item.authorityId === authorityId &&
-        (item.status === 'pending' || item.status === 'in_progress' || item.status === 'cancelled'),
-    );
+    // One item per application: a sync request for an application that already
+    // has an item re-arms that item rather than adding a second row. A finished
+    // item (completed, failed or cancelled) is therefore reset, so re-syncing a
+    // failed application clears its error instead of leaving the old failure
+    // behind next to a fresh success.
+    const existing = this.queue.find((item) => item.reference === reference && item.authorityId === authorityId);
     if (existing) {
-      if (existing.status === 'cancelled') {
+      if (existing.status !== 'pending' && existing.status !== 'in_progress') {
         this.resetToPending(existing);
         this.kick();
       }
