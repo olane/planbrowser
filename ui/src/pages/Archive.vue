@@ -47,6 +47,7 @@ import { useApplications } from '../composables/useApplications';
 import { useApplicationsMap } from '../composables/useApplicationsMap';
 import ApplicationCard from '../components/ApplicationCard.vue';
 import ApplicationsMapPanel from '../components/ApplicationsMapPanel.vue';
+import { applicationPath } from '../utils';
 import { getQueueStatus } from '../queueStore';
 import { useRouter } from 'vue-router';
 import ui from '../styles/primitives.module.css';
@@ -58,7 +59,8 @@ const archivedApps = computed(() => apps.value.filter((a) => a.archived));
 
 const { showAppsMap, mappedApps, mappedCount, unmappedCount } = useApplicationsMap(archivedApps);
 
-const openAppFromMap = (reference: string) => router.push(`/app/${encodeURIComponent(reference)}`);
+const openAppFromMap = (reference: string, authorityId?: string) =>
+  router.push(applicationPath(reference, authorityId));
 
 onMounted(() => {
   document.title = 'PlanBrowser | Archived';

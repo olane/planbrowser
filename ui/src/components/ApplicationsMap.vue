@@ -31,7 +31,7 @@ import {
 import ui from '../styles/primitives.module.css';
 
 const props = defineProps<{ apps: ApplicationMeta[] }>();
-const emit = defineEmits<{ select: [reference: string] }>();
+const emit = defineEmits<{ select: [reference: string, authorityId?: string] }>();
 
 const styles = useCssModule();
 
@@ -109,7 +109,7 @@ const bindInteractions = (layer: L.Layer, app: ApplicationMeta) => {
   layer.on('popupopen', (e: L.PopupEvent) => {
     const link = e.popup.getElement()?.querySelector('.open-link') as HTMLElement | null;
     if (link) {
-      link.addEventListener('click', () => emit('select', app.reference));
+      link.addEventListener('click', () => emit('select', app.reference, app.authorityId));
     }
     setPolygonHighlight(app, true);
   });

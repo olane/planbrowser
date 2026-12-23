@@ -48,8 +48,9 @@ export async function fetchApplications(): Promise<ApplicationMeta[]> {
   return res.json();
 }
 
-export async function fetchApplication(reference: string): Promise<ApplicationMeta> {
-  const res = await fetch(`/api/applications/${encodeURIComponent(reference)}`);
+export async function fetchApplication(reference: string, authorityId?: string): Promise<ApplicationMeta> {
+  const query = authorityId ? `?authority=${encodeURIComponent(authorityId)}` : '';
+  const res = await fetch(`/api/applications/${encodeURIComponent(reference)}${query}`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Failed to load application');

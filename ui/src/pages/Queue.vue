@@ -13,7 +13,7 @@
           <div :class="$style.info">
             <router-link
               v-if="item.status === 'completed' || item.status === 'in_progress' || item.status === 'pending'"
-              :to="`/app/${encodeURIComponent(item.reference)}`"
+              :to="applicationPath(item.reference, item.authorityId)"
               :class="$style.refLink"
             >
               {{ item.reference }}
@@ -82,7 +82,7 @@
           <div :class="$style.info">
             <router-link
               v-if="item.status !== 'cancelled'"
-              :to="`/app/${encodeURIComponent(item.reference)}`"
+              :to="applicationPath(item.reference, item.authorityId)"
               :class="$style.refLink"
             >
               {{ item.reference }}
@@ -141,7 +141,7 @@
 <script setup lang="ts">
 import { authorityName } from '../../../src/authorities.js';
 import { onMounted, ref } from 'vue';
-import { timeAgo, progressText, insightsProgressText } from '../utils';
+import { applicationPath, timeAgo, progressText, insightsProgressText } from '../utils';
 import * as api from '../api';
 import { queueItems, insightsQueueItems, refreshQueue } from '../queueStore';
 import ui from '../styles/primitives.module.css';

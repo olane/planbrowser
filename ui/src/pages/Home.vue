@@ -180,7 +180,7 @@ import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue';
 import { isAwaitingDecision } from '../../../src/decision.js';
 import type { SyncScope } from '../../../src/decision.js';
 import type { ApplicationMeta } from '../../../src/types.js';
-import { groupRelatedApplications } from '../utils';
+import { applicationPath, groupRelatedApplications } from '../utils';
 
 // The bulk-sync scopes offered by the toolbar dropdown. The most recently used
 // scope is remembered (per browser) so the button's default action matches it.
@@ -246,7 +246,8 @@ const toggleGroupRelated = () => {
 
 const { showAppsMap, mappedApps, mappedCount, unmappedCount } = useApplicationsMap(activeApps);
 
-const openAppFromMap = (reference: string) => router.push(`/app/${encodeURIComponent(reference)}`);
+const openAppFromMap = (reference: string, authorityId?: string) =>
+  router.push(applicationPath(reference, authorityId));
 
 const queueing = ref(false);
 const syncError = ref('');

@@ -106,7 +106,7 @@
                 <span v-if="index > 0">, </span>
                 <router-link
                   v-if="rel.downloaded"
-                  :to="`/app/${encodeURIComponent(rel.reference)}`"
+                  :to="applicationPath(rel.reference, app.authorityId)"
                   :title="relatedTitle(rel)"
                   :class="$style.relatedLink"
                   >{{ rel.reference }}</router-link
@@ -618,6 +618,7 @@ import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick, useCssModul
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
+  applicationPath,
   timeAgo,
   progressText,
   insightsProgressText,
@@ -649,6 +650,13 @@ import ui from '../styles/primitives.module.css';
 const route = useRoute();
 const styles = useCssModule();
 const refParam = computed(() => route.params.ref as string);
+// References are only unique within an authority. The query parameter keeps a
+// link to a downloaded application unambiguous; old links without it still fall
+// back to the first match on the server.
+const authorityParam = computed(() => {
+  const value = route.query.authority;
+  return typeof value === 'string' && value ? value : undefined;
+});
 const app = ref<ApplicationMeta | null>(null);
 const loading = ref(true);
 const syncError = ref('');
@@ -1225,7 +1233,7 @@ const fetchApp = async () => {
   }
   fetchInFlight = true;
   try {
-    const fresh = await api.fetchApplication(refNow);
+    const fresh = await api.fetchApplication(refNow, authorityParam.value);
     const firstLoad = app.value === null;
     app.value = fresh;
     error.value = '';
@@ -1264,7 +1272,7 @@ watch(queueItems, async () => {
 
 // If the user navigates from one application to another without leaving the
 // viewer, reset and load the new reference rather than showing stale content.
-watch(refParam, () => {
+watch([refParam, authorityParam], () => {
   if (!refParam.value) {
     return;
   }

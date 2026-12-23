@@ -1,6 +1,6 @@
 <template>
   <div :class="$style.page">
-    <router-link :to="`/app/${encodeURIComponent(refParam)}`" :class="$style.backLink"
+    <router-link :to="applicationPath(refParam, app?.authorityId ?? authorityParam)" :class="$style.backLink"
       >&larr; Back to the application</router-link
     >
 
@@ -8,7 +8,9 @@
       <h1 :class="$style.title">Insights review</h1>
       <p v-if="app" :class="$style.meta">
         {{ app.reference }} ·
-        <a :href="`/app/${encodeURIComponent(refParam)}`" :class="$style.metaLink">{{ app.address }}</a>
+        <a :href="applicationPath(refParam, app?.authorityId ?? authorityParam)" :class="$style.metaLink">{{
+          app.address
+        }}</a>
       </p>
       <p :class="$style.intro">
         Rate each page the heuristic interpreted — including the ones it <b>rejected</b> — so missed pages can be
@@ -139,10 +141,14 @@ import type {
 import { KIND_ORDER, kindLabel } from '../../../src/insights/kinds.js';
 import * as api from '../api';
 import { useInsights } from '../composables/useInsights';
-import { shortDocumentName } from '../utils';
+import { applicationPath, shortDocumentName } from '../utils';
 
 const route = useRoute();
 const refParam = computed(() => route.params.ref as string);
+const authorityParam = computed(() => {
+  const value = route.query.authority;
+  return typeof value === 'string' && value ? value : undefined;
+});
 const app = ref<ApplicationMeta | null>(null);
 const appError = ref('');
 
@@ -324,14 +330,14 @@ const setRank = (page: InsightPage, event: Event) => {
 
 const loadApp = async () => {
   try {
-    app.value = await api.fetchApplication(refParam.value);
+    app.value = await api.fetchApplication(refParam.value, authorityParam.value);
     appError.value = '';
   } catch (e: any) {
     appError.value = e.message || 'Failed to load application';
   }
 };
 
-watch(refParam, async () => {
+watch([refParam, authorityParam], async () => {
   if (!refParam.value) {
     return;
   }
