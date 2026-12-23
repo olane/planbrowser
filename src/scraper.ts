@@ -803,9 +803,20 @@ export async function downloadApplication(
     const relatedTab = tabLinks.find((t) => t.text.includes('Related Cases'));
     if (relatedTab) {
       onProgress?.('Fetching related applications');
-      const related = await scrapeRelatedApplications(page, relatedTab.href, authority.baseUrl);
-      if (related.length > 0) {
-        meta.relatedApplications = related;
+      const summaryHref = tabLinks.find((t) => /activeTab=summary/.test(t.href))?.href ?? meta.portalUrl;
+      try {
+        const related = await scrapeRelatedApplications(page, relatedTab.href);
+        if (related.length > 0) {
+          meta.relatedApplications = related;
+        }
+      } finally {
+        // The related read can leave the page on an error document with no tab
+        // strip (page.goto does not throw on an HTTP error page). Comments and
+        // documents below assume the application page is loaded, so always
+        // return to its summary tab.
+        if (summaryHref) {
+          await page.goto(summaryHref);
+        }
       }
     }
 

@@ -34,7 +34,8 @@ export function parseRelatedApplications(html: string, baseUrl: string): Related
     }
 
     // The portal nests <span class="metaInfo"> inside <p class="metaInfo">, so
-    // read only the outer element or the text (and the status) comes out twice.
+    // take the first match: reading every match concatenates the same text
+    // twice.
     const metaText = $(li).find('.metaInfo').first().text().replaceAll(/\s+/g, ' ').trim();
     const reference = /Ref\.?\s*No\.?:\s*([^|]+)/i.exec(metaText)?.[1]?.trim();
     if (!reference || seen.has(keyVal)) {
@@ -58,14 +59,14 @@ export function parseRelatedApplications(html: string, baseUrl: string): Related
 }
 
 // Best-effort: a missing or broken Related Cases tab must not fail a download.
-export async function scrapeRelatedApplications(
-  page: Page,
-  tabHref: string,
-  baseUrl: string,
-): Promise<RelatedApplication[]> {
+// The caller must restore the application page afterwards, because a failed
+// navigation can leave the browser on an error document with no tab strip.
+export async function scrapeRelatedApplications(page: Page, tabHref: string): Promise<RelatedApplication[]> {
   try {
     await page.goto(tabHref);
-    return parseRelatedApplications(await page.content(), baseUrl);
+    // Resolve relative hrefs against the tab URL, not the authority root: some
+    // installs emit "applicationDetails.do?..." without the context path.
+    return parseRelatedApplications(await page.content(), tabHref);
   } catch (err) {
     console.error('Failed to scrape related applications (continuing):', err);
     return [];

@@ -691,13 +691,32 @@ const commentsList = ref<Comment[]>([]);
 const activeTab = ref('documents');
 
 // References of applications already downloaded here, so a related application
-// can link into its own viewer page instead of out to the portal.
-const downloadedReferences = ref<Set<string>>(new Set());
+// can link into its own viewer page instead of out to the portal. References are
+// only unique within one authority, so match on both; an application with no
+// recorded authority (legacy layout) matches on the reference alone.
+const referenceKey = (authorityId: string | undefined, reference: string) =>
+  `${authorityId ?? ''}|${reference.toUpperCase()}`;
+const downloadedReferences = ref<{ exact: Set<string>; legacy: Set<string>; all: Set<string> }>({
+  exact: new Set(),
+  legacy: new Set(),
+  all: new Set(),
+});
+const isRelatedDownloaded = (rel: RelatedApplication) => {
+  const reference = rel.reference.toUpperCase();
+  const authorityId = app.value?.authorityId;
+  if (!authorityId) {
+    return downloadedReferences.value.all.has(reference);
+  }
+  return (
+    downloadedReferences.value.exact.has(referenceKey(authorityId, reference)) ||
+    downloadedReferences.value.legacy.has(reference)
+  );
+};
 const relatedApplications = computed(() => {
   const related = app.value?.relatedApplications ?? [];
   return related.map((rel) => ({
     ...rel,
-    downloaded: downloadedReferences.value.has(rel.reference.toUpperCase()),
+    downloaded: isRelatedDownloaded(rel),
   }));
 });
 const relatedTitle = (rel: RelatedApplication & { downloaded: boolean }) =>
@@ -709,7 +728,19 @@ const relatedLabel = computed(() =>
 async function loadDownloadedReferences() {
   try {
     const apps = await api.fetchApplications();
-    downloadedReferences.value = new Set(apps.map((a) => a.reference.toUpperCase()));
+    const exact = new Set<string>();
+    const legacy = new Set<string>();
+    const all = new Set<string>();
+    for (const downloaded of apps) {
+      const reference = downloaded.reference.toUpperCase();
+      all.add(reference);
+      if (downloaded.authorityId) {
+        exact.add(referenceKey(downloaded.authorityId, reference));
+      } else {
+        legacy.add(reference);
+      }
+    }
+    downloadedReferences.value = { exact, legacy, all };
   } catch (e) {
     console.error(e);
   }

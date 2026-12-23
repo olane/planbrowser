@@ -93,4 +93,35 @@ describe('parseRelatedApplications', () => {
 
     expect(parseRelatedApplications(page(duplicate + duplicate), BASE)).toHaveLength(1);
   });
+
+  it('ignores an Application block outside the related-items container', () => {
+    const html = `<div id="Application"><ul>${item(
+      '/online-applications/applicationDetails.do?keyVal=OUTSIDE1',
+      'Not a related case',
+      'Ref. No: 99/0001/FUL | Status: Decided',
+    )}</ul></div>${page('')}`;
+
+    expect(parseRelatedApplications(html, BASE)).toEqual([]);
+  });
+
+  it('drops an item with no reference metadata', () => {
+    const html = page('<li><a href="/online-applications/applicationDetails.do?keyVal=NOMETA1">No metadata</a></li>');
+
+    expect(parseRelatedApplications(html, BASE)).toEqual([]);
+  });
+
+  it('resolves a relative href against the tab URL', () => {
+    const tabUrl = `${BASE}/applicationDetails.do?activeTab=relatedCases&keyVal=SS1K0HDXHHV00`;
+    const html = page(
+      item(
+        'applicationDetails.do?keyVal=CCC333&activeTab=summary',
+        'Condition discharge',
+        'Ref. No: 21/05434/COND1 | Status: Decided',
+      ),
+    );
+
+    expect(parseRelatedApplications(html, tabUrl)[0]?.portalUrl).toBe(
+      `${BASE}/applicationDetails.do?activeTab=summary&keyVal=CCC333`,
+    );
+  });
 });

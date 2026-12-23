@@ -15,9 +15,10 @@ import {
 } from './utils';
 import type { ApplicationMeta } from '../../src/types.js';
 
-function application(reference: string, related: string[] = []): ApplicationMeta {
+function application(reference: string, related: string[] = [], authorityId?: string): ApplicationMeta {
   return {
     reference,
+    ...(authorityId ? { authorityId } : {}),
     address: '',
     description: '',
     status: 'Decided',
@@ -391,6 +392,19 @@ describe('groupRelatedApplications', () => {
   it('does not group a related reference that is not in the list', () => {
     const a = application('A/1', ['X/1']);
     expect(groupRelatedApplications([a])).toEqual([[a]]);
+  });
+
+  it('does not group the same reference from two authorities', () => {
+    const camParent = application('24/00123/FUL', ['24/00456/FUL'], 'cambridge');
+    const camChild = application('24/00456/FUL', [], 'cambridge');
+    const otherChild = application('24/00456/FUL', [], 'huntingdonshire');
+    expect(groupRelatedApplications([camParent, camChild, otherChild])).toEqual([[camParent, camChild], [otherChild]]);
+  });
+
+  it('matches an application with no recorded authority by reference', () => {
+    const parent = application('24/00123/FUL', ['24/00456/FUL'], 'cambridge');
+    const legacyChild = application('24/00456/FUL');
+    expect(groupRelatedApplications([parent, legacyChild])).toEqual([[parent, legacyChild]]);
   });
 });
 
