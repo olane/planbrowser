@@ -17,7 +17,7 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 | `render_page` | Return one page of a PDF as an image, so a drawing can be shown rather than described. |
 | `index_documents` | Extract every document's text in the background, so a later search is instant. |
 | `get_insights` | Cached deterministic summary, extracted metrics and the most relevant plans, elevations and renders, each with a link to its page. |
-| `search_planit` | Find applications near a postcode on the national PlanIt API, including ones not downloaded yet. |
+| `search_planit` | Find applications near a postcode on the national PlanIt API, including ones not downloaded yet. Keyword search is scoped to the radius. |
 | `download_application` | Queue an application for download from its council portal. |
 | `get_queue` | Check download progress and errors. |
 
@@ -25,7 +25,23 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 
 Every document comes back with an absolute `url` that serves the PDF, and appending `#page=N` opens it at that page. Links are built against the origin the MCP client used, so they work whether the server is reached on loopback, a Docker port or a domain. Behind a reverse proxy that sets `X-Forwarded-Host` and `X-Forwarded-Proto`, those are used; set `PLANBROWSER_PUBLIC_URL` to override the origin.
 
-`render_page` is the companion to `get_insights`: insights name the document and page that hold a plan, elevation or render, and `render_page` returns that page as a PNG image plus the same page's link. It renders any PDF page, not only the ones insights picked.
+`render_page` renders any PDF page, not only ones a plan sits on: get exact filenames from `get_application`, where drawing sheets are usually named by their drawing number. An application's cached insight, when one exists, also names the document and page holding a plan, elevation or render, but nothing generates an insight on demand, so treat it as an optional shortcut rather than the way in.
+
+## Searching PlanIt
+
+`search_planit` needs a postcode and a radius, and every result lies inside that radius. A keyword search covers the same area, so a term that only appears further away returns nothing; widen the radius before concluding an application is missing.
+
+Pass keywords in `filters.search`. Double quotes hold a phrase together, and `or` accepts either alternative:
+
+```json
+{"search": "\"solar panel\" or photovoltaic"}
+```
+
+Searching a reference returns that application together with its condition-discharge and amendment children, which the council portal links child to parent only, so the parent's own page never lists them:
+
+```json
+{"search": "\"21/05434/REM\""}
+```
 
 ## Response shapes
 
