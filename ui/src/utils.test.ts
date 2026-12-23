@@ -56,12 +56,8 @@ afterEach(() => {
 });
 
 describe('applicationPath', () => {
-  it('omits the authority when it is unknown', () => {
-    expect(applicationPath('21/05434/REM')).toBe('/app/21%2F05434%2FREM');
-  });
-
-  it('adds the encoded authority when it is known', () => {
-    expect(applicationPath('21/05434/REM', 'cambridge')).toBe('/app/21%2F05434%2FREM?authority=cambridge');
+  it('puts the authority and encoded reference in the path', () => {
+    expect(applicationPath('21/05434/REM', 'cambridge')).toBe('/app/cambridge/21%2F05434%2FREM');
   });
 });
 

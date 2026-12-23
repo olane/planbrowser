@@ -146,8 +146,8 @@ import { applicationPath, shortDocumentName } from '../utils';
 const route = useRoute();
 const refParam = computed(() => route.params.ref as string);
 const authorityParam = computed(() => {
-  const value = route.query.authority;
-  return typeof value === 'string' && value ? value : undefined;
+  const value = route.params.authority;
+  return typeof value === 'string' ? value : '';
 });
 const app = ref<ApplicationMeta | null>(null);
 const appError = ref('');

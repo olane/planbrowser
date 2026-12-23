@@ -326,7 +326,7 @@ const fetchSavedSearches = async () => {
 const { apps: downloadedApps, fetchApps } = useApplications();
 const isDownloaded = (reference: string) => downloadedApps.value.some((app) => app.reference === reference);
 const downloadedAuthority = (reference: string) =>
-  downloadedApps.value.find((app) => app.reference === reference)?.authorityId;
+  downloadedApps.value.find((app) => app.reference === reference)?.authorityId ?? DEFAULT_AUTHORITY_ID;
 
 // Persist the last search's location across visits.
 const LAST_SEARCH_KEY = 'planbrowser.lastSearch';

@@ -13,7 +13,7 @@
           <div :class="$style.info">
             <router-link
               v-if="item.status === 'completed' || item.status === 'in_progress' || item.status === 'pending'"
-              :to="applicationPath(item.reference, item.authorityId)"
+              :to="applicationPath(item.reference, item.authorityId ?? DEFAULT_AUTHORITY_ID)"
               :class="$style.refLink"
             >
               {{ item.reference }}
@@ -82,7 +82,7 @@
           <div :class="$style.info">
             <router-link
               v-if="item.status !== 'cancelled'"
-              :to="applicationPath(item.reference, item.authorityId)"
+              :to="applicationPath(item.reference, item.authorityId ?? DEFAULT_AUTHORITY_ID)"
               :class="$style.refLink"
             >
               {{ item.reference }}
@@ -139,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { authorityName } from '../../../src/authorities.js';
+import { DEFAULT_AUTHORITY_ID, authorityName } from '../../../src/authorities.js';
 import { onMounted, ref } from 'vue';
 import { applicationPath, timeAgo, progressText, insightsProgressText } from '../utils';
 import * as api from '../api';
