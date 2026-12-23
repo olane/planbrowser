@@ -49,4 +49,19 @@ fi
 step "Downloads directory"
 mkdir -p downloads
 
+# Seed two small Cambridge applications so a fresh orb has real data to browse.
+# This is the only step that touches the network: it runs once per snapshot,
+# only when downloads/ is empty, and it is skipped when scraping fails. Set
+# PLANBROWSER_SEED_SAMPLES=0 to keep setup fully offline.
+step "Sample applications"
+if [ "${PLANBROWSER_SEED_SAMPLES:-1}" = "0" ]; then
+  echo "seeding disabled (PLANBROWSER_SEED_SAMPLES=0)"
+elif find downloads -name metadata.json -print -quit | grep -q .; then
+  echo "applications already present"
+elif timeout 300 npm run samples -- 26/0937/TTPO 26/03623/HFUL; then
+  echo "seeded sample applications"
+else
+  echo "WARNING: could not seed sample applications; downloads/ stays empty"
+fi
+
 step "Done"
