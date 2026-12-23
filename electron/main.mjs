@@ -11,6 +11,9 @@ if (process.argv.includes('--mcp-bridge')) {
   if (process.platform === 'darwin' && app.dock) {
     app.dock.hide();
   }
+  // No window exists in this mode, so nothing else ends the process when the
+  // client closes the pipe.
+  process.stdin.on('close', () => process.exit(0));
   import('../dist/mcp/stdio.js')
     .then(({ runStdioBridge }) =>
       runStdioBridge({ defaultBaseUrl: `http://127.0.0.1:${process.env.PLANBROWSER_MCP_PORT || 3923}` }),

@@ -63,10 +63,12 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/text', asyn
   try {
     const offset = countParam(req.query.offset, 0);
     const limit = countParam(req.query.limit, DEFAULT_TEXT_LIMIT);
-    if (offset === null || limit === null || limit < 1 || limit > MAX_TEXT_LIMIT) {
-      res.status(400).json({
-        error: `offset must be a non-negative integer and limit must be between 1 and ${MAX_TEXT_LIMIT}`,
-      });
+    if (offset === null) {
+      res.status(400).json({ error: 'offset must be a non-negative integer' });
+      return;
+    }
+    if (limit === null || limit < 1 || limit > MAX_TEXT_LIMIT) {
+      res.status(400).json({ error: `limit must be between 1 and ${MAX_TEXT_LIMIT}` });
       return;
     }
 

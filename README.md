@@ -188,7 +188,7 @@ To smoke-test the desktop build locally before tagging, run `npm run electron:di
 | GET    | `/api/applications/:ref` | Get metadata for a single application (optional `?authority=` to disambiguate) |
 | GET    | `/api/applications/:ref/documents/search` | Search one application's documents by content (`?q=` query, optional `?authority=`). Returns matching documents with a highlighted context snippet |
 | GET    | `/api/applications/:ref/documents/:filename/text` | Read a document's extracted text in windows (`?offset=`, `?limit=`, optional `?authority=`) |
-| GET    | `/api/applications/:ref/insights` | Get cached insights (summary + most relevant images/plans/renders), or `{ status: 'none' \| 'running' }` with live progress |
+| GET    | `/api/applications/:ref/insights` | Get cached insights (summary + most relevant images/plans/renders), or `{ status: 'none' \| 'running' }` with live progress. `?refresh=0` returns a stale cache instead of starting a refresh |
 | POST   | `/api/applications/:ref/insights` | Queue an insights scan; poll the GET above until `status: 'ready'` (optional `authority` in body, `deep: true` for a deep scan) |
 | GET    | `/api/insights/queue`  | List insights scans (pending, running, finished) with live progress |
 | POST   | `/api/insights/queue/clear` | Remove finished insights scans              |

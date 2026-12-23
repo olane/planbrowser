@@ -14,9 +14,11 @@ import { createMcpServer } from './server.js';
 const REF = '26/03198/FUL';
 const ARCHIVED_REF = '26/00001/HFUL';
 const STARRED_REF = '26/00002/HFUL';
+const STALE_REF = '26/00003/HFUL';
 const STATEMENT = 'The transport statement proposes twelve cycle parking spaces and a new access road.';
 
 let tmpDir: string;
+let baseUrl: string;
 let httpServer: Server;
 let mcpServer: ReturnType<typeof createMcpServer>;
 let mcpClient: Client;
@@ -111,6 +113,33 @@ beforeAll(async () => {
     scrapedAt: '2026-09-03T00:00:00.000Z',
     documents: [],
   });
+  // A readable but stale insights cache: the strategy version is behind, so a
+  // normal GET would start a refresh.
+  writeApplication(STALE_REF, {
+    reference: STALE_REF,
+    authorityId: 'cambridge',
+    address: '3 Mill Road',
+    description: 'Stale insights fixture',
+    status: 'Undecided',
+    dates: {},
+    hasComments: false,
+    scrapedAt: '2026-09-04T00:00:00.000Z',
+    documents: [],
+  });
+  const staleInsightsDir = path.join(appDir(STALE_REF), 'insights');
+  fs.mkdirSync(staleInsightsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(staleInsightsDir, 'insights.json'),
+    JSON.stringify({
+      version: 2,
+      strategy: { id: 'heuristic', version: 13 },
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      source: [],
+      summary: { headline: 'Cached headline', points: ['Cached point'], metrics: {} },
+      images: [],
+      comments: { support: 0, object: 0, neutral: 0, total: 0 },
+    }),
+  );
   fs.writeFileSync(
     path.join(tmpDir, '_state.json'),
     JSON.stringify({
@@ -126,7 +155,8 @@ beforeAll(async () => {
   httpServer = await new Promise<Server>((resolve) => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
   });
-  const baseUrl = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+  const base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+  baseUrl = base;
 
   mcpServer = createMcpServer(new PlanBrowserClient(baseUrl));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -171,19 +201,27 @@ describe('planbrowser MCP tools', () => {
 
   it('lists active applications, most recently synced first', async () => {
     const active = await call('list_applications');
-    expect(active.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF, REF]);
-    expect(active.data.total).toBe(2);
+    expect(active.data.applications.map((app: { reference: string }) => app.reference)).toEqual([
+      STALE_REF,
+      STARRED_REF,
+      REF,
+    ]);
+    expect(active.data.total).toBe(3);
 
     const archived = await call('list_applications', { archived: 'only' });
     expect(archived.data.applications.map((app: { reference: string }) => app.reference)).toEqual([ARCHIVED_REF]);
 
     const all = await call('list_applications', { archived: 'include' });
-    expect(all.data.total).toBe(3);
+    expect(all.data.total).toBe(4);
   });
 
   it('filters by text and by starred, keeping archived out unless asked', async () => {
     const byAddress = await call('list_applications', { query: 'mill road' });
-    expect(byAddress.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF, REF]);
+    expect(byAddress.data.applications.map((app: { reference: string }) => app.reference)).toEqual([
+      STALE_REF,
+      STARRED_REF,
+      REF,
+    ]);
 
     const starred = await call('list_applications', { starred: true });
     expect(starred.data.applications.map((app: { reference: string }) => app.reference)).toEqual([STARRED_REF]);
@@ -237,6 +275,22 @@ describe('planbrowser MCP tools', () => {
     const { data } = await call('get_insights', { reference: REF });
     expect(data.status).toBe('none');
     expect(data.hint).toContain('No insights');
+  });
+
+  it('returns insights when an authority is given', async () => {
+    const { data } = await call('get_insights', { reference: REF, authority: 'cambridge' });
+    expect(data.status).toBe('none');
+    expect(data.hint).toContain('No insights');
+  });
+
+  it('returns a stale cache without starting a scan', async () => {
+    const { data } = await call('get_insights', { reference: STALE_REF, authority: 'cambridge' });
+    expect(data.status).toBe('ready');
+    expect(data.stale).toBe(true);
+    expect(data.summary.headline).toBe('Cached headline');
+
+    const queue = await (await fetch(`${baseUrl}/api/insights/queue`)).json();
+    expect(queue).toEqual([]);
   });
 
   it('reports an empty download queue', async () => {

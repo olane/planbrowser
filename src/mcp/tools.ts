@@ -29,13 +29,18 @@ async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-function applicationPath(reference: string, authority?: string): string {
-  const params = new URLSearchParams();
+function applicationPath(
+  reference: string,
+  authority?: string,
+  suffix = '',
+  query: Record<string, string> = {},
+): string {
+  const params = new URLSearchParams(query);
   if (authority) {
     params.set('authority', authority);
   }
-  const query = params.toString();
-  return `/api/applications/${encodeURIComponent(reference)}${query ? `?${query}` : ''}`;
+  const search = params.toString();
+  return `/api/applications/${encodeURIComponent(reference)}${suffix}${search ? `?${search}` : ''}`;
 }
 
 function appName(app: ApplicationMeta): string {
@@ -183,12 +188,8 @@ async function searchDocuments(client: PlanBrowserClient, args: z.infer<typeof s
   // reference first; otherwise a typo looks like a clean result.
   await client.get<ApplicationMeta>(applicationPath(args.reference, args.authority));
 
-  const params = new URLSearchParams({ q: args.query });
-  if (args.authority) {
-    params.set('authority', args.authority);
-  }
   const data = await client.get<{ hits: DocumentSearchHit[] }>(
-    `/api/applications/${encodeURIComponent(args.reference)}/documents/search?${params.toString()}`,
+    applicationPath(args.reference, args.authority, '/documents/search', { q: args.query }),
   );
   const hits = data.hits ?? [];
   return {
@@ -207,12 +208,11 @@ const readDocumentSchema = z.object({
 });
 
 async function readDocument(client: PlanBrowserClient, args: z.infer<typeof readDocumentSchema>) {
-  const params = new URLSearchParams({ offset: String(args.offset), limit: String(args.limit) });
-  if (args.authority) {
-    params.set('authority', args.authority);
-  }
   return client.get(
-    `/api/applications/${encodeURIComponent(args.reference)}/documents/${encodeURIComponent(args.filename)}/text?${params.toString()}`,
+    applicationPath(args.reference, args.authority, `/documents/${encodeURIComponent(args.filename)}/text`, {
+      offset: String(args.offset),
+      limit: String(args.limit),
+    }),
   );
 }
 
@@ -221,6 +221,7 @@ interface InsightsResponse {
   insights?: ApplicationInsights;
   progress?: InsightsProgress;
   error?: string;
+  stale?: boolean;
 }
 
 const getInsightsSchema = z.object({
@@ -229,7 +230,9 @@ const getInsightsSchema = z.object({
 });
 
 async function getInsights(client: PlanBrowserClient, args: z.infer<typeof getInsightsSchema>) {
-  const data = await client.get<InsightsResponse>(`${applicationPath(args.reference, args.authority)}/insights`);
+  const data = await client.get<InsightsResponse>(
+    applicationPath(args.reference, args.authority, '/insights', { refresh: '0' }),
+  );
   if (data.status === 'none') {
     return {
       status: 'none',
@@ -246,6 +249,9 @@ async function getInsights(client: PlanBrowserClient, args: z.infer<typeof getIn
   const insights = data.insights;
   return {
     status: data.status,
+    ...(data.stale
+      ? { stale: true, note: 'Cached from an earlier scan; the documents have changed since it was generated.' }
+      : {}),
     generatedAt: insights.generatedAt,
     depth: insights.depth,
     summary: insights.summary,
@@ -428,7 +434,7 @@ export function registerTools(server: McpServer, client: PlanBrowserClient): voi
     {
       title: 'Get application insights',
       description:
-        "Get PlanBrowser's cached deterministic summary of an application: headline, key points, extracted metrics, comment tally, and the most relevant plans, elevations and renders with their source document and page.",
+        "Get PlanBrowser's cached deterministic summary of an application: headline, key points, extracted metrics, comment tally, and the most relevant plans, elevations and renders with their source document and page. Reads the cache only and never starts a scan; a stale cache is marked stale.",
       inputSchema: getInsightsSchema,
       annotations: { readOnlyHint: true },
     },

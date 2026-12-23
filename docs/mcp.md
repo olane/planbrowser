@@ -99,6 +99,6 @@ MCP OAuth is not implemented. For an instance reachable from the internet, keep 
 - Text extraction is lazy. The first content search or read on an application parses every document, which can take a minute on a large application. Later calls are instant.
 - `read_document` returns 20,000 characters by default and caps at 50,000. Follow `nextOffset` to continue.
 - Text is available for PDF and `.docx`. Scanned (image-only) PDFs and legacy `.doc` files return no text.
-- `get_insights` only reads the cache. Generate insights in the Insights tab first if you want that summary.
+- `get_insights` reads the cached result and never starts a scan. A stale cache comes back with `stale: true`; generate fresh insights in the Insights tab.
 - Full-text search is per application. Ask for `search_documents` on each application you care about.
 - Run one PlanBrowser per downloads directory. The bridge attaches to the running server and never starts a second writer.
