@@ -4,4 +4,5 @@ dist/
 release/
 .DS_Store
 *.log
-.amp/portals/.amp/in/
+.amp/portals/
+.amp/in/
