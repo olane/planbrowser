@@ -118,11 +118,18 @@ export interface DocumentSnippet {
 }
 
 export interface DocumentSearchHit {
-  localFilename: string;
+  filename: string;
   documentType: string;
   description: string;
   datePublished: string;
   snippet: DocumentSnippet;
+  // Character offset of the snippet's match in the document's extracted text,
+  // so a reader can start at the hit instead of scanning from the beginning.
+  offset: number;
+  matches: number;
+  // Set when the hit came from a drawing number rather than the literal query
+  // (e.g. a citation of "KMC 23006/002" matching a sheet titled "23006/002").
+  drawingNumber?: string;
 }
 
 export const SEARCH_FILTER_KEYS = [

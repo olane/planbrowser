@@ -20,7 +20,11 @@ function resolveBaseUrl(options: StdioBridgeOptions): string {
 
 export async function runStdioBridge(options: StdioBridgeOptions = {}): Promise<void> {
   const baseUrl = resolveBaseUrl(options);
-  const server = createMcpServer(new PlanBrowserClient(baseUrl, process.env.PLANBROWSER_TOKEN));
+  const server = createMcpServer(new PlanBrowserClient(baseUrl, process.env.PLANBROWSER_TOKEN), {
+    // Document links must be reachable from the user's browser, which may not be
+    // the machine the bridge runs on. Set PLANBROWSER_PUBLIC_URL when it differs.
+    publicUrl: process.env.PLANBROWSER_PUBLIC_URL,
+  });
   await server.connect(new StdioServerTransport());
   // stdout carries the JSON-RPC stream, so diagnostics must go to stderr.
   console.error(`[planbrowser-mcp] forwarding to ${baseUrl}`);

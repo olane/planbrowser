@@ -18,7 +18,7 @@ import type {
 } from '../../src/types.js';
 import type { SyncScope } from '../../src/decision.js';
 import { DEFAULT_AUTHORITY_ID } from '../../src/authorities.js';
-import { safeReference } from '../../src/refs.js';
+import { documentPath, safeReference } from '../../src/refs.js';
 
 // Downloads are namespaced under downloads/<authorityId>/. Older metadata without an
 // authorityId was migrated into the cambridge directory, hence the fallback.
@@ -27,7 +27,7 @@ export function docUrlPrefix(authorityId?: string): string {
 }
 
 export function documentUrl(reference: string, authorityId: string | undefined, filename: string): string {
-  return `/api/documents/${docUrlPrefix(authorityId)}${encodeURIComponent(safeReference(reference))}/${encodeURIComponent(filename)}`;
+  return documentPath(authorityId, reference, filename);
 }
 
 // A document URL that opens the browser's PDF viewer at a given 1-based page.

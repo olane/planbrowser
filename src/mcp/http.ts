@@ -7,6 +7,10 @@ export interface McpRouterOptions {
   // Base URL the tools call. Defaults to the server's own loopback address, so a
   // reverse proxy or TLS in front of the app never gets in the way.
   baseUrl?: string;
+  // Public origin used for document links in tool results. Defaults to the
+  // request's forwarded host, so a link works from wherever the client reached
+  // the server (a domain, a Docker port, or loopback).
+  publicUrl?: string;
   // When set, /mcp requires `Authorization: Bearer <token>`.
   token?: string | undefined;
 }
@@ -34,7 +38,9 @@ export function createMcpRouter(options: McpRouterOptions = {}): Router {
 
     try {
       const client = new PlanBrowserClient(options.baseUrl ?? selfBaseUrl(req), options.token);
-      const server = createMcpServer(client);
+      const server = createMcpServer(client, {
+        publicUrl: options.publicUrl ?? process.env.PLANBROWSER_PUBLIC_URL ?? forwardedBaseUrl(req),
+      });
       const transport = new StreamableHTTPServerTransport({
         // No sessionIdGenerator: stateless mode.
         enableJsonResponse: true,
@@ -68,4 +74,19 @@ function selfBaseUrl(req: Request): string {
   const port = req.socket.localPort ?? (Number(process.env.PORT) || 3000);
   const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
   return `${encrypted ? 'https' : 'http'}://127.0.0.1:${port}`;
+}
+
+function firstHeader(raw: string | undefined): string | undefined {
+  const first = raw?.split(',')[0]?.trim();
+  return first || undefined;
+}
+
+// The origin the client actually used, which is what a document link has to
+// point at. Behind a reverse proxy that means its forwarded scheme and host;
+// without one, the Host header is already correct.
+function forwardedBaseUrl(req: Request): string {
+  const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
+  const proto = firstHeader(req.get('x-forwarded-proto')) ?? (encrypted ? 'https' : 'http');
+  const host = firstHeader(req.get('x-forwarded-host')) ?? req.get('host');
+  return host ? `${proto}://${host}` : selfBaseUrl(req);
 }

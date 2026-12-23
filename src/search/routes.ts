@@ -2,8 +2,10 @@ import { Router } from 'express';
 import path from 'node:path';
 import { searchApplicationDocuments } from './search.js';
 import { readDocumentText } from './text.js';
+import { startIndexJob } from './indexJob.js';
 import { resolveAuthority } from '../authorities.js';
 import { resolveApplicationMeta } from '../storage.js';
+import { closePdf, isPdf, openPdf, renderPageToPng } from '../insights/render.js';
 
 export const documentSearchRouter = Router();
 
@@ -12,6 +14,12 @@ export const documentSearchRouter = Router();
 // context.
 const DEFAULT_TEXT_LIMIT = 20000;
 const MAX_TEXT_LIMIT = 50000;
+
+// Rendered page width. Wide enough to read a title block and a plan legend,
+// small enough to return over MCP without a huge payload.
+const DEFAULT_PAGE_WIDTH = 1400;
+const MIN_PAGE_WIDTH = 400;
+const MAX_PAGE_WIDTH = 2400;
 
 function resolveAuthorityParam(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw) {
@@ -46,13 +54,27 @@ documentSearchRouter.get('/api/applications/:ref/documents/search', async (req, 
       return;
     }
 
-    const authorityId = resolveAuthorityParam(req.query.authority);
-
-    const hits = await searchApplicationDocuments(reference, authorityId, query);
-    res.json({ hits });
+    const result = await searchApplicationDocuments(reference, resolveAuthorityParam(req.query.authority), query);
+    if (!result) {
+      res.status(404).json({ error: 'Application not found' });
+      return;
+    }
+    res.json({ hits: result.hits, extraction: result.extraction });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Starts extracting every document's text in the background, or returns the pass
+// already running or already finished for this cache. Call it again to poll.
+documentSearchRouter.post('/api/applications/:ref/documents/index', (req, res) => {
+  const reference = req.params.ref;
+  const authorityId = resolveAuthorityParam(req.body?.authority ?? req.query.authority);
+  if (!resolveApplicationMeta(reference, authorityId)) {
+    res.status(404).json({ error: 'Application not found' });
+    return;
+  }
+  res.json(startIndexJob(reference, authorityId));
 });
 
 // Shares the search-text cache, so the first read of a file pays the extraction
@@ -90,7 +112,8 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/text', asyn
       return;
     }
 
-    const window = await readDocumentText(found.dir, doc, offset, limit);
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const window = await readDocumentText(found.dir, doc, offset, limit, query);
     if (!window) {
       res.status(404).json({ error: 'Document file is not on disk yet' });
       return;
@@ -106,5 +129,81 @@ documentSearchRouter.get('/api/applications/:ref/documents/:filename/text', asyn
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Rasterising reads the whole PDF and burns CPU, so renders are serialised like
+// insights scans instead of running in parallel and multiplying memory use.
+let renderQueue: Promise<unknown> = Promise.resolve();
+
+function serialisedRender<T>(fn: () => Promise<T>): Promise<T> {
+  const run = renderQueue.then(fn, fn);
+  renderQueue = run.catch(() => {});
+  return run;
+}
+
+// Rasterise one page of a document, so a drawing that lives inside a large
+// appendix PDF can be shown rather than only described. Only documents listed in
+// the application's metadata are rendered, which keeps the filename out of the
+// path join.
+documentSearchRouter.get('/api/applications/:ref/documents/:filename/page/:page', async (req, res) => {
+  const page = countParam(req.params.page, 0);
+  if (page === null || page < 1) {
+    res.status(400).json({ error: 'page must be a positive integer' });
+    return;
+  }
+  const width = countParam(req.query.width, DEFAULT_PAGE_WIDTH);
+  if (width === null || width < MIN_PAGE_WIDTH || width > MAX_PAGE_WIDTH) {
+    res.status(400).json({ error: `width must be between ${MIN_PAGE_WIDTH} and ${MAX_PAGE_WIDTH}` });
+    return;
+  }
+
+  const found = resolveApplicationMeta(req.params.ref, resolveAuthorityParam(req.query.authority));
+  if (!found) {
+    res.status(404).json({ error: 'Application not found' });
+    return;
+  }
+  const doc = (found.meta.documents ?? []).find((d) => d.localFilename === req.params.filename);
+  if (!doc) {
+    res.status(404).json({ error: 'Document not found' });
+    return;
+  }
+  if (!isPdf(doc.localFilename)) {
+    res.status(400).json({ error: 'Only PDF documents can be rendered as images' });
+    return;
+  }
+
+  const filePath = path.join(found.dir, doc.localFilename);
+  if (!filePath.startsWith(`${found.dir}${path.sep}`)) {
+    res.status(404).json({ error: 'Document not found' });
+    return;
+  }
+
+  try {
+    const rendered = await serialisedRender(async () => {
+      const pdf = await openPdf(filePath);
+      try {
+        if (page > pdf.numPages) {
+          return { pages: pdf.numPages };
+        }
+        return { pages: pdf.numPages, png: await renderPageToPng(pdf, page, width) };
+      } finally {
+        await closePdf(pdf).catch(() => {});
+      }
+    });
+    if (!rendered.png) {
+      res.status(404).json({
+        error: `Page ${page} is out of range; this document has ${rendered.pages} page${rendered.pages === 1 ? '' : 's'}`,
+      });
+      return;
+    }
+    res.setHeader('X-Page-Count', String(rendered.pages));
+    res.type('png').send(rendered.png);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') {
+      res.status(404).json({ error: 'Document file is not on disk yet' });
+      return;
+    }
+    res.status(500).json({ error: `Could not render the page: ${err.message}` });
   }
 });

@@ -21,7 +21,21 @@ const WORD_NUMBERS: Record<string, string> = {
   eight: '8',
   nine: '9',
   ten: '10',
+  twelve: '12',
+  fifteen: '15',
+  twenty: '20',
+  thirty: '30',
+  forty: '40',
+  fifty: '50',
+  sixty: '60',
 };
+
+const COUNT =
+  /(\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty)/i;
+
+function countValue(value: string): string {
+  return WORD_NUMBERS[value.toLowerCase()] ?? value;
+}
 
 // Anchored patterns so we only surface a metric when a number is actually tied
 // to the thing being measured (avoids picking up arbitrary numbers from prose).
@@ -43,6 +57,11 @@ const METRIC_RULES: MetricRule[] = [
   { label: 'Height', re: /([\d.]+)\s*m\s*(?:in height|high|tall)/i, suffix: ' m' },
   { label: 'Floorspace', re: /([\d,]+(?:\.\d+)?)\s*(?:sq\.?\s?m\b|m2\b|m²|square metres?)/i, suffix: ' m²' },
   { label: 'Site area', re: /([\d.]+)\s*(?:ha\b|hectares?)/i, suffix: ' ha' },
+  {
+    label: 'Cycle parking',
+    re: new RegExp(`${COUNT.source}\\s*(?:cycle|bicycle|bike)\\s*(?:parking\\s*)?(?:spaces|stands|places)`, 'i'),
+    transform: countValue,
+  },
   { label: 'Parking', re: /(\d+)\s*(?:car\s*)?parking\s*(?:spaces|bays)/i, suffix: ' spaces' },
   { label: 'Affordable', re: /(\d+)\s*%\s*affordable/i, suffix: '%' },
 ];
