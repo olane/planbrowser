@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseRelatedApplications } from './related.js';
+import type { Page } from 'playwright';
+import { parseRelatedApplications, scrapeRelatedApplications } from './related.js';
 
 const BASE = 'https://applications.greatercambridgeplanning.org/online-applications';
 
@@ -123,5 +124,21 @@ describe('parseRelatedApplications', () => {
     expect(parseRelatedApplications(html, tabUrl)[0]?.portalUrl).toBe(
       `${BASE}/applicationDetails.do?activeTab=summary&keyVal=CCC333`,
     );
+  });
+});
+
+describe('scrapeRelatedApplications', () => {
+  it('reports a failed read as null, not as an empty tab', async () => {
+    const failing = {
+      goto: async () => {
+        throw new Error('portal unavailable');
+      },
+      content: async () => '',
+    } as unknown as Page;
+
+    // Null keeps a previous scrape's links; an empty array would drop them.
+    await expect(
+      scrapeRelatedApplications(failing, `${BASE}/applicationDetails.do?activeTab=relatedCases`),
+    ).resolves.toBeNull();
   });
 });

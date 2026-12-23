@@ -59,9 +59,10 @@ export function parseRelatedApplications(html: string, baseUrl: string): Related
 }
 
 // Best-effort: a missing or broken Related Cases tab must not fail a download.
-// The caller must restore the application page afterwards, because a failed
-// navigation can leave the browser on an error document with no tab strip.
-export async function scrapeRelatedApplications(page: Page, tabHref: string): Promise<RelatedApplication[]> {
+// The read runs after the documents are saved, so nothing later depends on the
+// page it leaves behind. Null means the read failed, which is not the same as a
+// tab that lists nothing: the caller keeps links a previous scrape found.
+export async function scrapeRelatedApplications(page: Page, tabHref: string): Promise<RelatedApplication[] | null> {
   try {
     await page.goto(tabHref);
     // Resolve relative hrefs against the tab URL, not the authority root: some
@@ -69,6 +70,6 @@ export async function scrapeRelatedApplications(page: Page, tabHref: string): Pr
     return parseRelatedApplications(await page.content(), tabHref);
   } catch (err) {
     console.error('Failed to scrape related applications (continuing):', err);
-    return [];
+    return null;
   }
 }

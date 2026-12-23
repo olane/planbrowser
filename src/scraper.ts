@@ -878,7 +878,14 @@ export async function downloadApplication(
     if (relatedTab) {
       onProgress?.('Fetching related applications');
       const related = await scrapeRelatedApplications(page, relatedTab.href);
-      if (related.length > 0) {
+      // A failed read is not an empty one: keep the links an earlier scrape
+      // found rather than dropping them over a transient portal error.
+      if (related === null) {
+        if (previous?.relatedApplications?.length) {
+          meta.relatedApplications = previous.relatedApplications;
+          persist();
+        }
+      } else if (related.length > 0) {
         meta.relatedApplications = related;
         persist();
       }
