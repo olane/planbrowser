@@ -11,6 +11,7 @@ import type { Page } from 'playwright';
 import path from 'node:path';
 import { getAuthority, DEFAULT_AUTHORITY_ID } from './authorities.js';
 import { locationFromAddress } from './geocode.js';
+import { scrapeRelatedApplications } from './related.js';
 
 type DownloadFn = (trigger: () => Promise<unknown>, timeout: number) => Promise<{ filePath: string; filename: string }>;
 
@@ -723,6 +724,15 @@ export async function downloadApplication(
     const dates = await scrapeTabTable('Important Dates');
     if (dates) {
       meta.importantDates = dates;
+    }
+
+    const relatedTab = tabLinks.find((t) => t.text.includes('Related Cases'));
+    if (relatedTab) {
+      onProgress?.('Fetching related applications');
+      const related = await scrapeRelatedApplications(page, relatedTab.href, authority.baseUrl);
+      if (related.length > 0) {
+        meta.relatedApplications = related;
+      }
     }
 
     const location = await scrapeLocation(page, meta.reference, authority);

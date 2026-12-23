@@ -54,6 +54,22 @@ export interface ApplicationLocation {
   source?: LocationSource;
 }
 
+// Another planning application the portal's Related Cases tab links to. The
+// portal exposes no relation type: the link is often to the parent (a condition
+// discharge lists its reserved-matters application, a reserved matters lists its
+// outline, an NMA lists the permission it amends), but it can also be an earlier
+// application for the same proposal (24/01129/HFUL lists 21/02287/HFUL). Store
+// the link as given rather than asserting a direction.
+export interface RelatedApplication {
+  reference: string;
+  description: string;
+  status: string;
+  // Canonical applicationDetails.do?activeTab=summary&keyVal=… page, which
+  // works from a cold browser (the portal's own link carries session-only
+  // previousCase* parameters).
+  portalUrl: string;
+}
+
 export interface ApplicationMeta {
   reference: string;
   authorityId?: string;
@@ -65,6 +81,7 @@ export interface ApplicationMeta {
   hasComments: boolean;
   scrapedAt: string;
   portalUrl?: string;
+  relatedApplications?: RelatedApplication[];
   furtherInformation?: Record<string, string>;
   importantDates?: Record<string, string>;
   location?: ApplicationLocation;
