@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { generateInsights, isCurrent, rankDocuments, STRATEGY } from './generate.js';
+import { INSIGHTS_VERSION } from './cache.js';
 import { getInsightsState, startInsights } from './jobs.js';
 import { buildPdf } from './__fixtures__/pdf.js';
 import type { ApplicationInsights, ApplicationMeta, DocumentMeta, InsightsProgress } from '../types.js';
@@ -67,11 +68,81 @@ describe('generateInsights summary metrics', () => {
     fs.writeFileSync(metaPath, JSON.stringify(meta));
 
     const insights = await generateInsights(REFERENCE, undefined, { force: true });
-    expect(insights?.summary.metrics['Floorspace']).toBe('4500 m²');
-    expect(insights?.summary.metrics['Cycle parking']).toBe('40');
-    expect(insights?.summary.metrics['Parking']).toBe('6 spaces');
+    expect(insights?.summary.metrics['Floorspace']).toEqual({
+      value: '4500 m²',
+      source: { filename: 'Design and Access Statement.pdf', page: 1 },
+    });
+    expect(insights?.summary.metrics['Cycle parking']?.value).toBe('40');
+    expect(insights?.summary.metrics['Parking']?.value).toBe('6 spaces');
     // The description still wins where it states a figure.
-    expect(insights?.summary.metrics['Storeys']).toBe('2');
+    expect(insights?.summary.metrics['Storeys']).toEqual({ value: '2' });
+  });
+
+  it('prefers the committee report’s scheme figure over a parameter-plan cell', async () => {
+    // 26/01872/OUT: the scan opened the Green and Blue Infrastructure parameter
+    // plan first and reported a cell's "min. area 4,500 m²" as the floorspace.
+    fs.writeFileSync(
+      path.join(dir, 'Parameter Plan.pdf'),
+      buildPdf([
+        {
+          texts: [
+            { x: 50, y: 400, size: 12, str: 'Development zone A: min. area 4,500 sq m.' },
+            { x: 50, y: 380, size: 12, str: 'Plot A: 12,000 sq m of floorspace.' },
+          ],
+        },
+      ]),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'Committee Report.pdf'),
+      buildPdf([
+        { texts: [{ x: 50, y: 400, size: 12, str: 'COMMITTEE REPORT' }] },
+        {
+          texts: [
+            {
+              x: 50,
+              y: 400,
+              size: 12,
+              str: 'The development provides a total of 771,000 sq m of floorspace, up from 234,846 sq m existing.',
+            },
+          ],
+        },
+      ]),
+    );
+    const metaPath = path.join(dir, 'metadata.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as ApplicationMeta;
+    meta.documents.push(
+      {
+        localFilename: 'Parameter Plan.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Drawings',
+        description: 'GREEN AND BLUE INFRASTRUCTURE PARAMETER PLAN',
+      },
+      {
+        localFilename: 'Committee Report.pdf',
+        datePublished: '01 Jan 2026',
+        documentType: 'Application Survey / Assessment / Statement',
+        description: 'COMMITTEE REPORT',
+      },
+    );
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+
+    const insights = await generateInsights(REFERENCE, undefined, { force: true });
+    // Not 4,500 (a landscape cell) and not 12,000 (a plot): the scheme's figure,
+    // from the report, with the page a reader can open.
+    expect(insights?.summary.metrics['Floorspace']).toEqual({
+      value: '771,000 m²',
+      source: { filename: 'Committee Report.pdf', page: 2 },
+    });
+  });
+
+  it('keeps the qualifier in the common outline phrasing', async () => {
+    const metaPath = path.join(dir, 'metadata.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as ApplicationMeta;
+    meta.description = 'Outline application for up to 1,000 residential dwellings.';
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
+
+    const insights = await generateInsights(REFERENCE, undefined, { force: true });
+    expect(insights?.summary.metrics['Dwellings']).toEqual({ value: 'up to 1,000' });
   });
 });
 
@@ -145,7 +216,7 @@ describe('rankDocuments', () => {
 
 describe('isCurrent', () => {
   const base = (overrides: Partial<ApplicationInsights> = {}): ApplicationInsights => ({
-    version: 2,
+    version: INSIGHTS_VERSION,
     strategy: { ...STRATEGY },
     generatedAt: new Date(0).toISOString(),
     source: [],

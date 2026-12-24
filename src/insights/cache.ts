@@ -1,8 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApplicationInsights } from '../types.js';
+import type { ApplicationInsights, InsightMetric } from '../types.js';
 
-export const INSIGHTS_VERSION = 2;
+// 3: metrics carry their value plus the document/page they came from.
+export const INSIGHTS_VERSION = 3;
+
+// Version 2 stored metrics as plain strings. Read it rather than discard it:
+// the older strategy makes it stale, so it is served with a stale warning while
+// it refreshes, instead of every application losing its insights on upgrade.
+const LEGACY_INSIGHTS_VERSION = 2;
+
+function normaliseLegacy(parsed: ApplicationInsights): ApplicationInsights {
+  if (parsed.version !== LEGACY_INSIGHTS_VERSION) {
+    return parsed;
+  }
+  const metrics: Record<string, InsightMetric> = {};
+  for (const [label, value] of Object.entries(parsed.summary?.metrics ?? {})) {
+    metrics[label] = typeof value === 'string' ? { value } : (value as InsightMetric);
+  }
+  return { ...parsed, summary: { ...parsed.summary, metrics } };
+}
 
 export function insightsDir(appDir: string): string {
   return path.join(appDir, 'insights');
@@ -43,11 +60,11 @@ export function readInsights(appDir: string): ApplicationInsights | null {
     if (
       parsed &&
       typeof parsed === 'object' &&
-      parsed.version === INSIGHTS_VERSION &&
+      (parsed.version === INSIGHTS_VERSION || parsed.version === LEGACY_INSIGHTS_VERSION) &&
       parsed.strategy &&
       Array.isArray(parsed.images)
     ) {
-      return parsed;
+      return normaliseLegacy(parsed);
     }
   } catch {
     // Missing or unreadable cache.

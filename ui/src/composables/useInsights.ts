@@ -21,6 +21,9 @@ export function useInsights(reference: () => string, authorityId: () => string |
   const progress = ref<InsightsProgress | null>(null);
   const status = ref<InsightsStatus>('loading');
   const error = ref('');
+  // The served result predates the documents on disk (a sync added or changed
+  // files, or a strategy bump). The figures are still the last analysis.
+  const stale = ref(false);
   // True for a few seconds after a requested generation finishes, so a warm
   // (near-instant) re-run still gives visible feedback.
   const justFinished = ref(false);
@@ -80,6 +83,7 @@ export function useInsights(reference: () => string, authorityId: () => string |
       if (res.status === 'ready' && res.insights) {
         insights.value = res.insights;
         status.value = 'ready';
+        stale.value = res.stale === true;
         error.value = '';
         if (generationRequested) {
           generationRequested = false;
@@ -93,15 +97,18 @@ export function useInsights(reference: () => string, authorityId: () => string |
           insights.value = res.insights;
         }
         status.value = 'running';
+        stale.value = res.stale === true;
         error.value = '';
         schedule();
       } else if (res.status === 'error') {
         generationRequested = false;
         status.value = 'error';
+        stale.value = false;
         error.value = res.error || 'Failed to generate insights';
       } else {
         generationRequested = false;
         status.value = 'none';
+        stale.value = false;
         error.value = '';
       }
     } catch (e: any) {
@@ -122,6 +129,7 @@ export function useInsights(reference: () => string, authorityId: () => string |
     error.value = '';
     progress.value = null;
     status.value = 'running';
+    stale.value = false;
     generationRequested = true;
     clearFinished();
     try {
@@ -154,6 +162,7 @@ export function useInsights(reference: () => string, authorityId: () => string |
     insights.value = null;
     progress.value = null;
     status.value = 'loading';
+    stale.value = false;
     error.value = '';
   };
 
@@ -162,5 +171,5 @@ export function useInsights(reference: () => string, authorityId: () => string |
     clearFinished();
   });
 
-  return { insights, progress, status, error, justFinished, load, generate, reset, stop };
+  return { insights, progress, status, stale, error, justFinished, load, generate, reset, stop };
 }

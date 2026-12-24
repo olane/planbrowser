@@ -259,8 +259,25 @@
                     {{ insights.summary.headline }}
                   </p>
                   <div v-if="Object.keys(insights.summary.metrics).length" :class="$style.metricChips">
-                    <span v-for="(value, key) in insights.summary.metrics" :key="key" :class="$style.metricChip">
-                      <span :class="$style.metricKey">{{ key }}</span> {{ value }}
+                    <span v-for="(metric, key) in insights.summary.metrics" :key="key" :class="$style.metricChip">
+                      <span :class="$style.metricKey">{{ key }}</span> {{ metric.value }}
+                      <a
+                        v-if="metric.source"
+                        :href="
+                          api.documentPageUrl(
+                            app.reference,
+                            app.authorityId,
+                            metric.source.filename,
+                            metric.source.page,
+                          )
+                        "
+                        target="_blank"
+                        rel="noopener"
+                        :class="$style.metricSource"
+                        :title="`Open ${metric.source.filename} at page ${metric.source.page}`"
+                      >
+                        {{ shortDocumentName(metric.source.filename) }} p.{{ metric.source.page }}
+                      </a>
                     </span>
                   </div>
                   <div v-if="insights.summary.points.length" :class="$style.insightPointsWrap">
@@ -287,8 +304,17 @@
                   </div>
                 </div>
 
-                <p v-if="insights.coverage" :class="$style.insightsCoverage">
-                  Scanned {{ insights.coverage.documentsAnalysed }} of {{ insights.coverage.documentsTotal }} documents.
+                <p v-if="insights.coverage || insightsGeneratedLabel" :class="$style.insightsCoverage">
+                  <span v-if="insightsGeneratedLabel">Generated {{ insightsGeneratedLabel }}.</span>
+                  <span v-if="insights.coverage">
+                    Scanned {{ insights.coverage.documentsAnalysed }} of
+                    {{ insights.coverage.documentsTotal }} documents.
+                  </span>
+                </p>
+
+                <p v-if="insightsStale" :class="$style.insightsStale">
+                  <span>This analysis predates the latest document changes, so its figures may be out of date.</span>
+                  <button @click="generateInsights()" :class="$style.insightLinkButton">Refresh now</button>
                 </p>
 
                 <p v-if="insights.coverage?.partial" :class="$style.insightsPartial">
@@ -678,6 +704,7 @@ const {
   insights,
   progress: insightsProgress,
   status: insightsStatus,
+  stale: insightsStale,
   error: insightsError,
   justFinished: insightsJustFinished,
   load: loadInsights,
@@ -878,6 +905,20 @@ const insightGroups = computed(() => {
 });
 
 const hasAllFound = computed(() => (insights.value?.found?.length ?? 0) > (insights.value?.images.length ?? 0));
+
+// When the analysis was generated, so a cached result is never mistaken for a
+// fresh one. Absolute date: "3 weeks ago" hides which report came afterwards.
+const insightsGeneratedLabel = computed(() => {
+  const iso = insights.value?.generatedAt;
+  if (!iso) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+});
 
 const locationNote = computed(() => {
   const loc = app.value?.location;
@@ -2106,6 +2147,17 @@ onMounted(async () => {
   color: var(--color-blue-500);
 }
 
+/* The document and page a figure came from, so the chip can be checked. */
+.metricSource {
+  color: var(--color-blue-500);
+  text-decoration: none;
+  border-bottom: 1px dotted currentColor;
+}
+
+.metricSource:hover {
+  color: var(--color-blue-700);
+}
+
 .insightPointsWrap {
   display: flex;
   align-items: center;
@@ -2241,8 +2293,25 @@ onMounted(async () => {
 }
 
 .insightsCoverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
   margin: 0 0 1rem;
   color: var(--color-gray-500);
+  font-size: 0.8125rem;
+}
+
+.insightsStale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem 1rem;
+  margin: 0 0 1.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-amber-200, #fde68a);
+  border-radius: var(--radius-md);
+  background: var(--color-amber-50, #fffbeb);
+  color: var(--color-gray-700);
   font-size: 0.8125rem;
 }
 

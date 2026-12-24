@@ -8,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../app.js';
 import { buildPdf } from '../insights/__fixtures__/pdf.js';
+import { INSIGHTS_VERSION } from '../insights/cache.js';
 import { PlanBrowserClient } from './client.js';
 import { createMcpServer } from './server.js';
 
@@ -137,7 +138,8 @@ beforeAll(async () => {
   fs.writeFileSync(
     path.join(staleInsightsDir, 'insights.json'),
     JSON.stringify({
-      version: 2,
+      // Current schema, older strategy: stale rather than unreadable.
+      version: INSIGHTS_VERSION,
       strategy: { id: 'heuristic', version: 13 },
       generatedAt: '2026-01-01T00:00:00.000Z',
       source: [],
