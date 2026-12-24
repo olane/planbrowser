@@ -234,11 +234,38 @@ export interface PlanItResponse {
   [key: string]: any;
 }
 
+export interface KeyDocumentAlternative {
+  filename: string;
+  description: string;
+  datePublished: string;
+  superseded: boolean;
+}
+
+// A row in the viewer's Key Documents ranking. `alternatives` holds the
+// revisions and other parts collapsed into this row, so the list stays a
+// shortlist while every copy remains reachable.
+export interface KeyDocument {
+  filename: string;
+  documentType: string;
+  description: string;
+  datePublished: string;
+  score: number;
+  reason: string;
+  alternatives: KeyDocumentAlternative[];
+}
+
+export interface KeyDocumentLink extends KeyDocumentAlternative {
+  url: string;
+}
+
 export interface EnhancedDocument extends DocumentMeta {
   url: string;
   isSuperseded: boolean;
   supersededBy: EnhancedDocument | null;
   replaces: EnhancedDocument[];
+  // Set only on rows the Key Documents ranking supplies.
+  keyReason?: string;
+  keyAlternatives?: KeyDocumentLink[];
 }
 
 export interface QueueItem {

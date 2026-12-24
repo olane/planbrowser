@@ -13,6 +13,7 @@ import { selectSyncApps } from './decision.js';
 import { documentSearchRouter } from './search/routes.js';
 import { insightsRouter } from './insights/routes.js';
 import { reviewRouter } from './insights/routes.review.js';
+import { keyDocumentsRouter } from './keyDocuments.routes.js';
 import { createMcpRouter } from './mcp/http.js';
 import { listSavedSearches, getSavedSearch, saveSearch, deleteSavedSearch, recordSearchRun } from './savedSearches.js';
 import { normalizeRadius } from './radius.js';
@@ -373,6 +374,10 @@ export function createApp(): express.Express {
     }
     res.json({ status: 'none' });
   });
+
+  // The ranked shortlist behind the viewer's Key Documents tab, shared with
+  // the MCP tools and CLI.
+  app.use(keyDocumentsRouter);
 
   // Automatically-derived summary + most relevant images/plans/renders
   app.use(insightsRouter);

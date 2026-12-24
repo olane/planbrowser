@@ -431,6 +431,10 @@
             </div>
 
             <div v-show="activeTab === 'key-documents'" v-if="keyDocs.length > 0">
+              <p :class="$style.keyDocsIntro">
+                Ranked by what decides the application. Revisions and parts are collapsed into the newest or most
+                complete copy; open a row to reach the others.
+              </p>
               <DocumentList
                 :docs="keyDocs"
                 :reference="app.reference"
@@ -662,9 +666,9 @@ import {
   progressText,
   insightsProgressText,
   insightsProgressPercent as insightsPercent,
-  isKeyDocument,
   shortDocumentName,
 } from '../utils';
+import { rankKeyDocuments } from '../../../src/keyDocuments.js';
 import type {
   ApplicationMeta,
   ApplicationInsights,
@@ -674,6 +678,7 @@ import type {
   DocumentSearchHit,
   DocumentSnippet,
   InsightImageKind,
+  KeyDocument,
   RelatedApplication,
 } from '../../../src/types.js';
 import { KIND_ORDER, KIND_GROUP_LABELS, kindLabel } from '../../../src/insights/kinds.js';
@@ -1134,11 +1139,35 @@ const enhancedAppDocuments = computed<EnhancedDocument[]>(() => {
   return docs;
 });
 
+// The server ranking includes cached-insights evidence, so it is preferred;
+// the local call keeps the tab populated while that request is in flight or if
+// the endpoint is unavailable.
+const keyDocRanking = ref<KeyDocument[] | null>(null);
+
 const keyDocs = computed(() => {
-  if (!enhancedAppDocuments.value.length) {
+  const docs = enhancedAppDocuments.value;
+  if (!docs.length || !app.value) {
     return [];
   }
-  return enhancedAppDocuments.value.filter((d) => isKeyDocument(d));
+  const byFilename = new Map(docs.map((doc) => [doc.localFilename, doc]));
+  const ranked = keyDocRanking.value ?? rankKeyDocuments(app.value.documents ?? []);
+  return ranked
+    .map((entry): EnhancedDocument | null => {
+      const doc = byFilename.get(entry.filename);
+      if (!doc) {
+        return null;
+      }
+      return {
+        ...doc,
+        description: entry.description,
+        keyReason: entry.reason,
+        keyAlternatives: entry.alternatives.map((alt) => ({
+          ...alt,
+          url: api.documentUrl(app.value!.reference, app.value!.authorityId, alt.filename),
+        })),
+      };
+    })
+    .filter((doc): doc is EnhancedDocument => doc !== null);
 });
 
 const favouriteDocs = computed(() => {
@@ -1307,6 +1336,17 @@ const scanMoreInsights = () => {
   return generateInsights(true);
 };
 
+const loadKeyDocuments = async () => {
+  if (!app.value) {
+    return;
+  }
+  try {
+    keyDocRanking.value = await api.fetchKeyDocuments(app.value.reference, app.value.authorityId);
+  } catch {
+    // Keep the local ranking; the endpoint only adds insights evidence.
+  }
+};
+
 const fetchApp = async () => {
   const refNow = refParam.value;
   if (fetchInFlight || !refNow) {
@@ -1321,6 +1361,7 @@ const fetchApp = async () => {
     document.title = `PlanBrowser | ${fresh.customName || fresh.reference}`;
     await loadComments();
     await loadInsights();
+    await loadKeyDocuments();
     if (firstLoad && keyDocs.value.length > 0 && activeTab.value === 'documents') {
       activeTab.value = 'key-documents';
     }
@@ -1372,6 +1413,7 @@ watch([refParam, authorityParam], () => {
   }
   resetInsights();
   app.value = null;
+  keyDocRanking.value = null;
   insightView.value = 'highlights';
   error.value = '';
   commentsList.value = [];
@@ -1396,6 +1438,13 @@ onMounted(async () => {
 
 <style module>
 .muted {
+  color: var(--color-gray-500);
+}
+
+.keyDocsIntro {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
   color: var(--color-gray-500);
 }
 

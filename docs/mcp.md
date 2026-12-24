@@ -13,6 +13,7 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 | `list_documents` | Read an application's document table from the portal without downloading any files. |
 | `get_comments` | Neighbour comments, with each comment's stance. Says when consultee responses exist as documents. |
 | `get_consultees` | Statutory consultee responses filed as documents, grouped by consultee, with a URL for each. |
+| `get_key_documents` | Rank the documents that decide an application, with a one-line reason and the revisions and parts collapsed into each row. |
 | `search_documents` | Search one application's documents by content and get matching documents with a snippet, the character offset of the match and a URL. Also matches drawing numbers, filenames and descriptions. |
 | `read_document` | Read a document's extracted text in windows, or open it at the first occurrence of a query. |
 | `render_page` | Return one page of a PDF as an image, so a drawing can be shown rather than described. |
@@ -27,6 +28,10 @@ The tools read the same data the UI shows: application metadata, neighbour comme
 `list_documents` reads the portal's document table and nothing else: filename, document type, date published and description for every document, plus the application's address, proposal and status. It downloads no files, so a 300-document pack is inspected in seconds and skipped if it holds nothing you need. The drawing number is usually in the description, which is often enough to choose between applications before any of them is downloaded.
 
 The first call starts a background portal read and returns `queued`; call it again, or check `get_queue`, and it returns the stored list. A failed read comes back as `failed` with the portal's error rather than starting again, so a polling model cannot loop on it; pass `refresh: true` to retry. A completed download replaces the list, so `get_application` is then the better source.
+
+## Choosing what matters
+
+`get_key_documents` is the same ranked shortlist the viewer's Key Documents tab shows: decision notices and reports, design codes and parameter plans, the design and access statement, planning statement, environmental statement, transport assessment, legal agreements, amendments and consultee responses. Each row has a `reason` in reader's terms and an `also` list of the revisions and other parts collapsed into it, so a 200-document pack becomes a dozen or so rows without hiding the copies. Start here on a large application, then use `read_document` or `search_documents` on the filenames that matter.
 
 ## Document links and rendering
 

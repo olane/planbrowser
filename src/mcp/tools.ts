@@ -9,6 +9,7 @@ import type {
   DocumentMeta,
   DocumentSearchHit,
   InsightsProgress,
+  KeyDocument,
   PlanItRecord,
   PlanItResponse,
   QueueItem,
@@ -487,6 +488,36 @@ async function getInsights(ctx: ToolContext, args: z.infer<typeof getInsightsSch
   };
 }
 
+const getKeyDocumentsSchema = z.object({
+  reference: z.string().describe('Application reference, e.g. "26/01872/OUT".'),
+  authority: z.string().optional().describe('Authority id or name, when the reference exists in more than one.'),
+});
+
+async function getKeyDocuments(ctx: ToolContext, args: z.infer<typeof getKeyDocumentsSchema>) {
+  const data = await ctx.client.get<{ authority: string; documents: KeyDocument[] }>(
+    applicationPath(args.reference, args.authority, '/key-documents'),
+  );
+  return {
+    reference: args.reference,
+    authority: data.authority,
+    documents: data.documents.map((doc) => ({
+      filename: doc.filename,
+      description: doc.description,
+      documentType: doc.documentType,
+      datePublished: doc.datePublished,
+      reason: doc.reason,
+      url: documentUrl(ctx, data.authority, args.reference, doc.filename),
+      also: doc.alternatives.map((alt) => ({
+        filename: alt.filename,
+        description: alt.description,
+        datePublished: alt.datePublished,
+        superseded: alt.superseded,
+        url: documentUrl(ctx, data.authority, args.reference, alt.filename),
+      })),
+    })),
+  };
+}
+
 const searchPlanitSchema = z.object({
   postcode: z.string().describe('UK postcode to search around.'),
   radius: z.number().min(0.1).max(50).default(2).describe('Search radius in kilometres.'),
@@ -784,6 +815,18 @@ export function registerTools(
       annotations: { readOnlyHint: true },
     },
     (args) => run(() => getInsights(ctx, args)),
+  );
+
+  server.registerTool(
+    'get_key_documents',
+    {
+      title: 'Get key documents',
+      description:
+        'Rank the documents that decide an application: decision notices and reports, design codes and parameter plans, the design and access statement, planning statement, environmental statement, transport assessment, legal agreements, amendments and consultee responses. Each row gives a one-line reason and collapses its revisions and other parts into an `also` list. Use this before reading a large pack to decide what matters, then read_document or search_documents with the returned filename.',
+      inputSchema: getKeyDocumentsSchema,
+      annotations: { readOnlyHint: true },
+    },
+    (args) => run(() => getKeyDocuments(ctx, args)),
   );
 
   server.registerTool(

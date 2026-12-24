@@ -14,6 +14,21 @@
         }}</span>
         <span v-if="starred" :class="$style.star" title="Favourited">&#9733;</span>
       </p>
+      <p v-if="doc.keyReason" :class="$style.keyReason">{{ doc.keyReason }}</p>
+      <details v-if="doc.keyAlternatives?.length" :class="$style.keyAlso">
+        <summary :class="$style.keyAlsoSummary">
+          {{ doc.keyAlternatives.length }} other
+          {{ doc.keyAlternatives.length === 1 ? 'copy or part' : 'copies and parts' }}
+        </summary>
+        <ul :class="$style.keyAlsoList">
+          <li v-for="alt in doc.keyAlternatives" :key="alt.filename" :class="$style.keyAlsoItem">
+            <a :href="alt.url" target="_blank" :class="$style.oldLink">{{ alt.description }}</a>
+            <span :class="$style.keyAlsoMeta">
+              {{ alt.datePublished }}<template v-if="alt.superseded"> · superseded</template>
+            </span>
+          </li>
+        </ul>
+      </details>
       <p v-if="doc.supersededBy" :class="$style.supersededBy">
         Superseded by:
         <a :href="doc.supersededBy.url" target="_blank" :class="$style.link"
@@ -227,6 +242,43 @@ async function saveNote() {
   display: inline-flex;
   align-items: center;
   color: var(--color-yellow-500);
+}
+
+.keyReason {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--color-gray-600);
+}
+
+.keyAlso {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--color-gray-500);
+}
+
+.keyAlsoSummary {
+  cursor: pointer;
+  color: var(--color-blue-600);
+}
+
+.keyAlsoSummary:hover {
+  text-decoration: underline;
+}
+
+.keyAlsoList {
+  margin: 0.25rem 0 0;
+  padding-left: 1rem;
+}
+
+.keyAlsoItem {
+  margin-top: 0.125rem;
+}
+
+.keyAlsoMeta {
+  margin-left: 0.375rem;
+  color: var(--color-gray-400);
 }
 
 .supersededBy {
