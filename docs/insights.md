@@ -1,7 +1,7 @@
 # Application insights: design plan
 
-> **Status: design implemented; first labelled measurement done.** Strategy **v14**, insights
-> cache format 2, page-facts format 1. The original design is above; where it disagrees with the
+> **Status: design implemented; first labelled measurement done.** Strategy **v16**, insights
+> cache format 3, page-facts format 1. The original design is above; where it disagrees with the
 > code, the code wins and this doc should be updated. The tuning history (the feedback rounds and
 > the v12/v14 reviews) lives in the git log, not here.
 >
@@ -110,7 +110,15 @@ where the distinction is actually explained to the user.
   shows the description above, so it is **hidden in the Insights tab when it is identical** to avoid
   restating it.
 - Anchored regex extraction of metrics: number of dwellings, storeys/height, floorspace (m²),
-  site area, parking, affordable units/%, use class, materials.
+  site area, parking, affordable units/%, use class, materials. Each metric keeps its qualifier
+  ("up to 1,000", "1,000–1,200"), and candidates are ranked by the document that states them
+  (application form, development specification, planning statement, officer/committee report
+  first; drawings last) and by whether the sentence describes the scheme or a plot/room/cell.
+  A floorspace figure must be called floorspace, so a parameter plan's "min. area 4,500 m²" is
+  not read as the scheme's floorspace, and a form's threshold question ("100 square metres ...
+  or above") is discarded. Each document-sourced metric records its document and page; the UI
+  links the chip to that page. A metric with no trustworthy candidate is omitted rather than
+  guessed.
 - **"Included" inventory** (feedback round 1): the old summary re-derived "tags" from the
   description (demolition, extension, ward, application type) — all already visible in the
   metadata. Those are gone; the points now report *what the application contains*, i.e. the
@@ -195,10 +203,15 @@ export interface InsightImage {
   reason?: string;        // why the classifier chose this kind (debug)
 }
 
+export interface InsightMetric {
+  value: string;                              // keeps qualifiers: "up to 1,000"
+  source?: { filename: string; page: number }; // absent for the description
+}
+
 export interface InsightSummary {
   headline: string;
   points: string[];
-  metrics: Record<string, string>;
+  metrics: Record<string, InsightMetric>;
 }
 
 export interface ApplicationInsights {
@@ -217,7 +230,9 @@ export interface ApplicationInsights {
 Added to `src/app.ts` (or a small router under `src/insights/`, mirroring
 `src/search/routes.ts`):
 
-- `GET  /api/applications/:ref/insights` — cached insights, or `{ status: 'none' }`.
+- `GET  /api/applications/:ref/insights` — cached insights, or `{ status: 'none' }`. A result that
+  no longer matches the documents or strategy is marked `stale: true`, whether it is served as-is
+  or carried while a background refresh runs.
 - `POST /api/applications/:ref/insights` — queue a generation on the serial insights queue.
   Returns immediately; the GET above reports progress and the result.
 - `GET  /api/insights/queue` — queued/in-flight/finished scans with their live progress.
@@ -231,7 +246,10 @@ Added to `src/app.ts` (or a small router under `src/insights/`, mirroring
 
 - New **Insights (beta)** tab in `ui/src/pages/Viewer.vue`, placed after Location (last). It does
   not auto-open: first load lands on Key Documents/Documents as before.
-- Proposal summary: headline, key points, metric chips, support/object/neutral tally.
+- Proposal summary: headline, key points, metric chips, support/object/neutral tally. A metric
+  read from a document shows its document and page as a link to that page; the chip is otherwise
+  plain. The tab always shows when the result was generated, and a stale cache (documents changed
+  since, or a strategy bump) carries a warning that the figures may be out of date.
 - Image grid grouped by kind (hero render, plans, elevations, maps). Each tile links to its
   source document/page using the existing document URL scheme in `Viewer.vue`.
 - "Generate insights" button + progress state when none are cached; cached thereafter.
@@ -544,19 +562,18 @@ thumbnails (1400 px wide); classify
   (`scrapeTabTable()` in `src/scraper.ts` already generalises to any tab), then resolve the
   parent so a follow-on can point at the primary application's content. This also gives a
   *richness prior* so a follow-on with no drawing-like pages does not pretend to have visuals.
-- **Richer proposal summary (option).** The Insights tab's "what's proposed" is still just the
-  description, regex metrics and a list of document types present. Two deterministic sources
-  would do much better:
-  - *The application form.* Where the council publishes it, the standard application form has
-    structured sections — residential units by type/tenure/bedrooms, non-residential floorspace by
-    use class (existing / lost / proposed), materials, vehicle and cycle parking, site area. It is
-    currently scored −6 as an admin file and never read. A section-anchored parser over its page
-    text (already extracted by the page-facts cache once the form is opened) could fill the
-    metrics authoritatively.
+- **Richer proposal summary (option).** Metrics now keep qualifiers, prefer the document that
+  states the scheme's parameters, and link to their source page. What remains is a structured
+  read of those documents rather than a regex over their prose:
+  - *The application form.* Where the council publishes it, the standard form has structured
+    sections — residential units by type/tenure/bedrooms, non-residential floorspace by use class
+    (existing / lost / proposed), materials, vehicle and cycle parking, site area. It is scored
+    −6 as an admin file and never scanned for images, but the metric pass now reads its text
+    (and the development specification, planning statement and officer report) even when the
+    visual budget would not reach it. A section-anchored parser over that page text could fill
+    the metrics without relying on sentence cues.
   - *The Design & Access / Planning Statement.* Its page text is already cached; a "The proposal"
     / "Description of development" / "Summary" section could supply a short proposal paragraph.
-  Also keep qualifiers the metrics currently drop ("up to 1,500 homes" in outline applications),
-  and show where each metric came from.
 - **Vision strategy**: a vision pass (confirm kind, caption) and an LLM summary, called only on
   the heuristic's top-K candidates to bound cost. Render-vs-photo-vs-diagram is where rules have
   churned most, and the thumbnails are already rendered and cached.
@@ -673,7 +690,7 @@ Note the portal host matters if you are probing by hand: it is
    the code disagree, the code wins and the doc should be updated.
 2. Check `git branch --show-current` / `git log`: the work lives on `docs/insights-plan` and is
    merge-ready; do future iteration on a fresh branch.
-3. **Current state (2026-10):** heuristic strategy **v14**; `INSIGHTS_VERSION` 2;
+3. **Current state (2026-10):** heuristic strategy **v16**; `INSIGHTS_VERSION` 3;
    `FEATURES_VERSION` 1. Page facts are cached, so re-interpretation is cheap. The pipeline
    persists curated `images` (with a `reason` each) plus the full `found` set and `coverage`, and
    supports a user-triggered `deep` scan. Scans are serialised by `queue.ts` (shared with automatic
@@ -693,7 +710,9 @@ Note the portal host matters if you are probing by hand: it is
 6. **Versions:** bump `STRATEGY.version` (`generate.ts`) for interpretation changes (old caches
    auto-refresh in the background, reusing page facts); `FEATURES_VERSION` (`features.ts`) for
    extraction changes (re-extracts everything); `INSIGHTS_VERSION` (`cache.ts`) only for a schema
-   change (old caches read as absent, i.e. a manual regenerate).
+   change. A version-2 cache is still read (its string metrics normalised to `{ value }`) and is
+   stale because its strategy is older, so it refreshes in the background with the stale warning
+   instead of emptying every Insights tab on upgrade. Caches from an unknown version read as absent.
 7. **Likely next work:** label more samples (and one from another authority) so precision/recall
    is not one application; then tackle the top findings from `26/03198/FUL` — coverage on large
    applications (quick budget vs deep), the DAS CHAPTER 3 embedded-figure false positives, kind

@@ -59,7 +59,15 @@ export function getInsightsState(
     const snapshot = insightsQueue.getSnapshot(reference);
     const insights = cached ?? snapshot;
     const progress = active.progress ?? snapshot?.progress;
-    return { status: 'running', ...(insights ? { insights } : {}), ...(progress ? { progress } : {}) };
+    // The carried result may predate the documents that triggered this refresh;
+    // say so while it is on screen rather than presenting it as current.
+    const stale = Boolean(cached && !isCurrent(cached, source));
+    return {
+      status: 'running',
+      ...(insights ? { insights } : {}),
+      ...(progress ? { progress } : {}),
+      ...(stale ? { stale: true } : {}),
+    };
   }
 
   if (cached && isCurrent(cached, source)) {
@@ -84,7 +92,7 @@ export function getInsightsState(
     }
     // Preserve the depth of the cached result on an automatic refresh.
     startInsights(reference, authorityId, { force: false, deep: cached.depth === 'deep' });
-    return { status: 'running', insights: cached };
+    return { status: 'running', insights: cached, stale: true };
   }
   return { status: 'none' };
 }

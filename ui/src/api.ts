@@ -319,6 +319,8 @@ interface InsightsResponse {
   insights?: ApplicationInsights;
   progress?: InsightsProgress;
   error?: string;
+  // The carried result predates the documents on disk; a refresh may be running.
+  stale?: boolean;
 }
 
 export async function fetchInsights(reference: string, authorityId?: string): Promise<InsightsResponse> {

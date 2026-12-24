@@ -55,6 +55,20 @@ describe('insights cache', () => {
     writeInsights(dir, insights({ version: INSIGHTS_VERSION + 1 }));
     expect(readInsights(dir)).toBeNull();
   });
+
+  it('reads a version 2 cache and normalises its string metrics', () => {
+    // Caches written before the provenance schema are served (marked stale by
+    // their older strategy) rather than dropped, so an upgrade does not empty
+    // every application's Insights tab.
+    const legacy = {
+      ...insights({ version: 2, strategy: { id: 'heuristic', version: 15 } }),
+      summary: { headline: 'Legacy', points: [], metrics: { Floorspace: '4500 m²' } },
+    };
+    fs.mkdirSync(path.join(dir, 'insights'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'insights', 'insights.json'), JSON.stringify(legacy));
+
+    expect(readInsights(dir)?.summary.metrics['Floorspace']).toEqual({ value: '4500 m²' });
+  });
 });
 
 describe('pruneAssets', () => {

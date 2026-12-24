@@ -16,7 +16,7 @@ import { KIND_ORDER } from './kinds.js';
 import { selectDocumentPages, LARGE_IMAGE_AREA, type ScannedPage } from './pages.js';
 import { pageTitleScore, type PageLine } from './title.js';
 import { insightsLog } from './log.js';
-import { buildSummary, extractMetrics, tallyComments } from './summary.js';
+import { buildSummary, extractMetricsFromPages, metricAuthority, tallyComments, type MetricPage } from './summary.js';
 import { isPdf, type PageScan } from './render.js';
 import { FeatureStore, type DocumentHandle } from './features.js';
 import { INSIGHTS_VERSION, assetPath, pruneAssets, readInsights, writeInsights } from './cache.js';
@@ -27,7 +27,7 @@ import { INSIGHTS_VERSION, assetPath, pruneAssets, readInsights, writeInsights }
 
 // Bump when interpretation changes (classify/select/page choice); cached
 // insights then refresh in the background, reusing all cached page facts.
-export const STRATEGY = { id: 'heuristic', version: 15 };
+export const STRATEGY = { id: 'heuristic', version: 16 };
 
 export const THUMB_WIDTH = 1400;
 
@@ -148,6 +148,7 @@ function sameSource(a: ApplicationInsights['source'], b: ApplicationInsights['so
 // false` and is never current, so it is regenerated rather than served.
 export function isCurrent(insights: ApplicationInsights, source: ApplicationInsights['source']): boolean {
   return (
+    insights.version === INSIGHTS_VERSION &&
     insights.strategy.id === STRATEGY.id &&
     insights.strategy.version === STRATEGY.version &&
     insights.complete !== false &&
@@ -274,26 +275,42 @@ interface Analysis {
 // Figures such as floorspace, height and cycle parking live in the statements,
 // not in the application description, so metrics are also read from the text of
 // the documents the scan opens. Bounded so a long statement cannot dominate the
-// run's memory.
+// run's memory, and kept per page so every figure can name its source.
 const METRIC_TEXT_CHARS = 120_000;
 const METRIC_DOC_CHARS = 20_000;
+// Documents that state the scheme's parameters are read for metrics even when
+// the visual budget never reaches them (an application form is an admin file
+// with a negative visual prior). Bounded so a cold run stays predictable.
+const METRIC_DOC_LIMIT = 8;
+const METRIC_DOC_MIN_AUTHORITY = 50;
 
 interface MetricText {
-  chunks: string[];
+  pages: MetricPage[];
   chars: number;
+  // Documents already read, so the metric pass does not open them twice.
+  seen: Set<string>;
 }
 
-function addMetricText(metricText: MetricText, lines: PageLine[][]): void {
-  if (metricText.chars >= METRIC_TEXT_CHARS) {
-    return;
+function addMetricText(metricText: MetricText, lines: PageLine[][], doc: DocumentMeta): void {
+  metricText.seen.add(doc.localFilename);
+  const authority = metricAuthority(doc);
+  let docChars = 0;
+  for (let index = 0; index < lines.length; index++) {
+    if (metricText.chars >= METRIC_TEXT_CHARS || docChars >= METRIC_DOC_CHARS) {
+      return;
+    }
+    const text = (lines[index] ?? [])
+      .map((line) => line.str)
+      .join(' ')
+      .trim();
+    if (!text) {
+      continue;
+    }
+    const chunk = text.slice(0, METRIC_DOC_CHARS - docChars);
+    metricText.pages.push({ filename: doc.localFilename, page: index + 1, text: chunk, authority });
+    docChars += chunk.length;
+    metricText.chars += chunk.length;
   }
-  const text = lines
-    .flat()
-    .map((line) => line.str)
-    .join(' ')
-    .slice(0, METRIC_DOC_CHARS);
-  metricText.chunks.push(text);
-  metricText.chars += text.length;
 }
 
 function takePrescanBudget(counters: RunCounters, budget: Budget): boolean {
@@ -323,7 +340,7 @@ async function analyseDocument(doc: DocumentMeta, profile: DocumentProfile, run:
       return;
     }
     counters.documentsAnalysed++;
-    addMetricText(run.metricText, lines);
+    addMetricText(run.metricText, lines, doc);
 
     // Known drawing/photo documents put their visual on their titled pages;
     // everything else is scanned for large embedded images so a render buried
@@ -418,6 +435,42 @@ async function analyseDocument(doc: DocumentMeta, profile: DocumentProfile, run:
   }
 }
 
+// Read the documents that state the scheme's parameters even when the visual
+// scan never opened them, so a figure from a drawing cannot decide a metric just
+// because the scan reached it first. Text only: no pages are rendered.
+async function collectMetricDocuments(
+  docs: DocumentMeta[],
+  metricText: MetricText,
+  store: FeatureStore,
+  signal: AbortSignal | undefined,
+  alreadyRead: Set<string>,
+): Promise<void> {
+  const candidates = docs
+    .filter((doc) => isPdf(doc.localFilename) && !alreadyRead.has(doc.localFilename))
+    .map((doc) => ({ doc, authority: metricAuthority(doc) }))
+    .filter((entry) => entry.authority >= METRIC_DOC_MIN_AUTHORITY)
+    .sort((a, b) => b.authority - a.authority)
+    .slice(0, METRIC_DOC_LIMIT);
+  for (const { doc } of candidates) {
+    abortIfCancelled(signal);
+    if (metricText.chars >= METRIC_TEXT_CHARS) {
+      return;
+    }
+    const handle = store.document(doc.localFilename);
+    if (!handle) {
+      continue;
+    }
+    try {
+      const lines = await handle.lines();
+      if (!handle.failed) {
+        addMetricText(metricText, lines, doc);
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
 export async function generateInsights(
   reference: string,
   authorityId?: string,
@@ -459,7 +512,10 @@ export async function generateInsights(
   // here (rather than on `run`) so the snapshot closure below can read them.
   const candidates: InsightImage[] = [];
   const interpreted: InsightPage[] = [];
-  const metricText: MetricText = { chunks: [], chars: 0 };
+  const metricText: MetricText = { pages: [], chars: 0, seen: new Set() };
+  // Parameter documents get their own text budget: the visual scan fills the
+  // first one before it reaches an admin-ranked committee report.
+  const paramText: MetricText = { pages: [], chars: 0, seen: new Set() };
 
   const summary = buildSummary(meta, docs);
   const comments = tallyComments(readComments(dir));
@@ -580,12 +636,13 @@ export async function generateInsights(
     report();
   }
 
-  // The description often omits floorspace and parking entirely; keep what it
-  // does state and fill the rest from the documents.
-  summary.metrics = { ...extractMetrics(metricText.chunks.join(' ')), ...summary.metrics };
-
   phase = 'finalising';
   report();
+  await collectMetricDocuments(docs, paramText, store, opts.signal, metricText.seen);
+  // The description often omits floorspace and parking entirely; keep what it
+  // does state and fill the rest from the documents. Within the documents, the
+  // extractor prefers the scheme-level figure and records where it came from.
+  summary.metrics = { ...extractMetricsFromPages([...metricText.pages, ...paramText.pages]), ...summary.metrics };
 
   const selection = selectImages(candidates);
   const images = selection.images;
