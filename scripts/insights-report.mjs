@@ -149,7 +149,7 @@ for (const { meta, dir } of apps) {
 </figure>`);
   }
   const metrics = Object.entries(insights.summary.metrics)
-    .map(([k, v]) => `<span class="chip">${escape(k)}: ${escape(v)}</span>`)
+    .map(([k, v]) => `<span class="chip">${escape(k)}: ${escape(v.value)}</span>`)
     .join('');
   sections.push(`<section>
   <h2>${escape(meta.reference)} <small>${meta.documents?.length ?? 0} docs · ${insights.images.length} highlights · ${insights.found?.length ?? 0} found · ${(ms / 1000).toFixed(0)}s</small></h2>

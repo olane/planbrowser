@@ -354,10 +354,24 @@ export interface InsightPage {
   imageFile: string;
 }
 
+// Where a metric's figure was read, so a reader can check it. Absent when the
+// figure came from the application description, which the viewer already shows.
+export interface InsightMetricSource {
+  filename: string;
+  // 1-based page within the source document.
+  page: number;
+}
+
+export interface InsightMetric {
+  // The figure as stated, keeping its qualifier ("up to 1,000", "1,000–1,200").
+  value: string;
+  source?: InsightMetricSource;
+}
+
 export interface InsightSummary {
   headline: string;
   points: string[];
-  metrics: Record<string, string>;
+  metrics: Record<string, InsightMetric>;
 }
 
 export interface InsightCommentTally {
