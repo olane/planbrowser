@@ -362,6 +362,22 @@ away visual documents.
 - **`generateInsights` delegates.** The per-document step (page choice, pre-scan, classify,
   collect) is `analyseDocument`, with a `RunCounters` object holding budget state.
 
+### Key Documents
+
+The viewer's **Key Documents** tab is a ranking, not a keyword filter. `src/keyDocuments.ts`
+scores documents on evidence that survives a new authority — portal type, title block, page
+ranges and file size, date, and whether a newer revision of the same document exists — and
+collapses revisions and parts into one row, with the other parts and earlier versions kept in an
+`also` list.
+It reuses `profileDocument`/`normalise` and the `DOC_CATEGORY_RULES` from `summary.ts`, so the
+tab and the Insights "Included" inventory agree about the evidence types present.
+
+The same list is served at `GET /api/applications/:ref/key-documents` and exposed to the MCP
+tools as `get_key_documents`; the viewer calls the endpoint and keeps the shared pure function
+as an offline fallback. Cached insights add a small boost to documents holding selected or
+found images, which is how the files with the best plans and renders reach the shortlist
+without a second visual scorer.
+
 ## Renderer choice
 
 **First implementation: `unpdf` + `@napi-rs/canvas`.** Reuses the existing dependency, renders

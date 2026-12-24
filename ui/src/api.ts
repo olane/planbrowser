@@ -15,6 +15,7 @@ import type {
   ApplicationInsights,
   InsightLabel,
   InsightsProgress,
+  KeyDocument,
 } from '../../src/types.js';
 import type { SyncScope } from '../../src/decision.js';
 import { DEFAULT_AUTHORITY_ID } from '../../src/authorities.js';
@@ -56,6 +57,19 @@ export async function fetchApplication(reference: string, authorityId?: string):
     throw new Error(err.error || 'Failed to load application');
   }
   return res.json();
+}
+
+// The server ranks key documents so the viewer, MCP tools and CLI share one
+// shortlist. The viewer keeps a local fallback for when the endpoint is
+// unavailable, such as during a download or in a standalone UI build.
+export async function fetchKeyDocuments(reference: string, authorityId?: string): Promise<KeyDocument[]> {
+  const query = authorityId ? `?authority=${encodeURIComponent(authorityId)}` : '';
+  const res = await fetch(`/api/applications/${encodeURIComponent(reference)}/key-documents${query}`);
+  if (!res.ok) {
+    throw new Error('Failed to load key documents');
+  }
+  const data = (await res.json()) as { documents?: KeyDocument[] };
+  return data.documents ?? [];
 }
 
 export async function searchPlanIt(

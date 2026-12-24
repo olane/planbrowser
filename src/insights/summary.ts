@@ -91,7 +91,10 @@ interface SummaryDocument {
   localFilename?: string;
 }
 
-const DOC_CATEGORY_RULES: { label: string; re: RegExp }[] = [
+// The evidence types the summary counts, also used to recognise key documents
+// (src/keyDocuments.ts) so the two features agree about what an application
+// contains.
+export const DOC_CATEGORY_RULES: { label: string; re: RegExp }[] = [
   { label: 'Design & Access Statement', re: /design (and|&) access/ },
   { label: 'Planning Statement', re: /planning statement|planning supporting/ },
   { label: 'Heritage Statement', re: /heritage|historic environment|listed building/ },

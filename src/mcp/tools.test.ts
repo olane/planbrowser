@@ -198,6 +198,7 @@ describe('planbrowser MCP tools', () => {
       'get_comments',
       'get_consultees',
       'get_insights',
+      'get_key_documents',
       'get_queue',
       'index_documents',
       'list_applications',
@@ -249,6 +250,16 @@ describe('planbrowser MCP tools', () => {
     expect(data.location.hasBoundary).toBe(true);
     expect(data.location.polygons).toBeUndefined();
     expect(data.documentCount).toBe(3);
+  });
+
+  it('ranks the documents that decide the application', async () => {
+    const { data } = await call('get_key_documents', { reference: REF });
+    expect(data.documents.map((doc: { filename: string }) => doc.filename)).toEqual([
+      'Transport Statement.pdf',
+      'Consultee Comments - Camcycle.pdf',
+    ]);
+    expect(data.documents[0].reason).toContain('transport');
+    expect(data.documents[0].url).toBe(`${baseUrl}/api/documents/cambridge/26-03198-FUL/Transport%20Statement.pdf`);
   });
 
   it('reads a document in windows', async () => {

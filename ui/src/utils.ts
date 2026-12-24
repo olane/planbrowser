@@ -398,29 +398,3 @@ export function highlightSegments(text: string, query: string): HighlightSegment
 export function shortDocumentName(name: string): string {
   return name.replace(/\.pdf$/i, '').replace(/^\d{1,2}\s+\w{3}\s+\d{4}\s*-\s*[^-]+-\s*/, '');
 }
-
-const KEY_DOC_KEYWORDS = [
-  'design and access',
-  'design code',
-  'planning statement',
-  'heritage statement',
-  'decision notice',
-  'officer report',
-  'delegated report',
-  'committee report',
-  'appeal decision',
-];
-
-export function isKeyDocument(doc: { documentType?: string; description?: string; localFilename?: string }): boolean {
-  // Match on the document type, its description (the name shown in the list)
-  // and the stored filename, so documents that are only recognisable from
-  // their name (e.g. "DESIGN & ACCESS STATEMENT PART 2" uploaded under a
-  // generic type) still surface in Key Documents.
-  const haystack = [doc.documentType, doc.description, doc.localFilename]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-    .replaceAll('&amp;', 'and')
-    .replaceAll('&', 'and');
-  return KEY_DOC_KEYWORDS.some((keyword) => haystack.includes(keyword));
-}
